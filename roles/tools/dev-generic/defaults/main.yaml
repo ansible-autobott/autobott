@@ -6,9 +6,9 @@
 # Master on/off for the whole role
 run_role_dev_generic: true
 
-# App selection. Keys are tool names. vault accepts an optional { version: }
-# override (must be a catalogued version below); an empty value installs the
-# tool's default version. vagrant and github-cli install the latest
+# App selection. Keys are tool names. vault and databricks-cli accept an optional
+# { version: } override (must be a catalogued version below); an empty value
+# installs the tool's default version. vagrant and github-cli install the latest
 # from their apt repos and take no version.
 # Example:
 #   dev_generic_config:
@@ -16,6 +16,7 @@ run_role_dev_generic: true
 #     vault:
 #       version: "1.15.4"
 #     github-cli:
+#     databricks-cli:
 dev_generic_config: {}
 
 # Source of truth for validation — every key allowed in dev_generic_config.
@@ -23,6 +24,7 @@ dev_generic_available:
   - vagrant
   - vault
   - github-cli
+  - databricks-cli
 
 # Host CPU architecture (ansible_facts.architecture) -> its Debian name, which selects
 # the download and keys the per-architecture checksums in the catalogs below.
@@ -44,5 +46,14 @@ vault_versions:
   "2.1.1":
     amd64: "8aa90f9cea46f541fc7baa3d0ec692fc06afde9a248cc1f2dcac46a567c6f56b"
     arm64: "c2c74e111ffbc83b3d29c6f0c0215a5e53d738c9fad045f7797bcdcde3156067"
+
+# ----- databricks-cli -----
+# https://github.com/databricks/cli/releases  (version -> arch -> sha256 of the linux_<arch> zip,
+# from the release's databricks_cli_<version>_SHA256SUMS)
+databricks_cli_default_version: "1.29.0"
+databricks_cli_versions:
+  "1.29.0":
+    amd64: "6e1c28bfd07f5a6c826f3bc48af9a30a1cbcedc580f71d22c40da619364a0fe6"
+    arm64: "873933feee4a5d49da86bdb253fcc72b95d11b897c16b5adba0491eb8716a8f3"
 
 # vagrant / github-cli install the latest from their apt repos; no version pin.

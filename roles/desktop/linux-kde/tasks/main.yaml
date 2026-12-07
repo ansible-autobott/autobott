@@ -357,6 +357,26 @@
             directory_mode: "0755"
 
     # ============================================================================================================
+    # Wallpapers
+    # ============================================================================================================
+    # Part of add_kde_style: copies everything in the role's files/wallpapers/ into
+    # /usr/local/share/wallpapers, where Plasma lists it for every user in the wallpaper picker. Each
+    # entry can be a plain image or a wallpaper package (a directory with metadata.json and
+    # contents/images/<W>x<H>.<ext>). Skipped while the role ships no wallpapers. Wallpapers removed
+    # from the role stay on the host. Nothing is selected as the current wallpaper.
+    - name: Copy the AutoBott wallpapers
+      ansible.builtin.copy:
+        src: wallpapers/
+        dest: /usr/local/share/wallpapers/
+        owner: root
+        group: root
+        mode: "0644"
+        directory_mode: "0755"
+      when:
+        - linux_kde_config.add_kde_style | bool
+        - (role_path + '/files/wallpapers') is directory
+
+    # ============================================================================================================
     # Klassy window decoration / application style
     # ============================================================================================================
     # Part of add_kde_style: installs the klassy package from the autobott apt

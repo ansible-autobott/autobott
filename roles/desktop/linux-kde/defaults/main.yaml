@@ -38,8 +38,10 @@ linux_kde_defaults:
   # klassy-settings), plus the Telementary icon theme from the same repo, kept at
   # its latest release (installed, not selected). It also installs the
   # Twemoji colour emoji font system-wide and makes it the preferred emoji font
-  # via fontconfig, replacing the stock Noto Color Emoji. Opt-in; re-runs
-  # converge.
+  # via fontconfig, replacing the stock Noto Color Emoji. It also copies the
+  # wallpapers in the role's files/wallpapers/ (plain images or wallpaper
+  # packages) to /usr/local/share/wallpapers, so every user can pick them in
+  # Plasma; none is set as the current wallpaper. Opt-in; re-runs converge.
   #
   # Exception: a small set of settings the user is expected to own - currently the
   # virtual desktop setup (files/kde-provision-once.sh) - is seeded only once, on

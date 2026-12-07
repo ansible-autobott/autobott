@@ -124,7 +124,7 @@ roles/
 >   mcp-inspector is a pinned per-user npm install in its own prefix (outside `~/.nvm`, like pi),
 >   with `mcp-inspector` linked into `~/.local/bin`.
 >   claude-code also gets a per-user `~/.bashrc.d` snippet (`CLAUDE_CODE_TMPDIR`, shell aliases)
-> - **`tools/dev-generic`** — other dev tools: vagrant, vault, github-cli
+> - **`tools/dev-generic`** — other dev tools: vagrant, vault, github-cli, databricks-cli
 >   (via `dev_generic_config`)
 >
 > The candy-tools shared apt repo is used by both `cli-apps` (dibs, linux-candy,

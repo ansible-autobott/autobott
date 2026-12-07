@@ -49,3 +49,6 @@
     - name: GitHub CLI
       ansible.builtin.import_tasks: apps/github-cli.yaml
       when: "'github-cli' in dev_generic_config"
+    - name: Databricks CLI
+      ansible.builtin.import_tasks: apps/databricks-cli.yaml
+      when: "'databricks-cli' in dev_generic_config"

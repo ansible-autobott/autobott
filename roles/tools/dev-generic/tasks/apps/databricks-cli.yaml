@@ -1,0 +1,77 @@
+---
+# ============================================================================================================
+# databricks-cli
+# https://github.com/databricks/cli/releases  (version -> arch -> sha256 of the linux_<arch> zip)
+# ============================================================================================================
+- name: Resolve the selected databricks-cli version
+  ansible.builtin.set_fact:
+    databricks_cli_version: "{{ (dev_generic_config['databricks-cli'] | default({}, true)).version | default(databricks_cli_default_version, true) }}"
+
+- name: Validate the selected databricks-cli version is available
+  ansible.builtin.assert:
+    that:
+      - databricks_cli_version in databricks_cli_versions
+      - dev_generic_arch in databricks_cli_versions[databricks_cli_version]
+    fail_msg: >-
+      Unknown databricks-cli version '{{ databricks_cli_version }}' for {{ dev_generic_arch }}.
+      Available: {{ databricks_cli_versions | dict2items | selectattr('value', 'contains', dev_generic_arch) | map(attribute='key') | join(', ') }}
+
+# `databricks --version` prints "Databricks CLI v1.29.0".
+- name: Get current databricks-cli version
+  ansible.builtin.shell: "set -o pipefail && /usr/local/bin/databricks --version | awk '{print $3}' | tr -d 'v'"
+  args:
+    executable: /bin/bash
+  register: databricks_cli_current_version
+  failed_when: false
+  changed_when: false
+
+- name: Install or update databricks-cli
+  when: databricks_cli_current_version.stdout != databricks_cli_version
+  block:
+    - name: Create databricks-cli download dir
+      ansible.builtin.file:
+        path: "/tmp/databricks-cli"
+        state: directory
+        mode: "0700"
+        owner: root
+        group: root
+
+    - name: Ensure unzip is installed
+      ansible.builtin.apt:
+        name: unzip
+        state: present
+
+    - name: Download databricks-cli
+      ansible.builtin.get_url:
+        url: >-
+          https://github.com/databricks/cli/releases/download/v{{ databricks_cli_version }}/databricks_cli_{{
+          databricks_cli_version }}_linux_{{ dev_generic_arch }}.zip
+        dest: "/tmp/databricks-cli/databricks.zip"
+        checksum: "sha256:{{ databricks_cli_versions[databricks_cli_version][dev_generic_arch] }}"
+        owner: root
+        group: root
+        mode: "0644"
+
+    # The zip also holds README.md, LICENSE and CHANGELOG.md; only the binary is installed.
+    - name: Unpack databricks-cli
+      ansible.builtin.unarchive:
+        src: "/tmp/databricks-cli/databricks.zip"
+        dest: "/tmp/databricks-cli"
+        remote_src: true
+
+    - name: Move databricks-cli
+      ansible.builtin.command: "mv /tmp/databricks-cli/databricks /usr/local/bin/databricks"
+      changed_when: true
+
+    - name: Remove databricks-cli download dir
+      ansible.builtin.file:
+        path: "/tmp/databricks-cli"
+        state: absent
+
+    - name: Ensure databricks-cli is executable
+      ansible.builtin.file:
+        path: "/usr/local/bin/databricks"
+        state: file
+        mode: "0755"
+        owner: root
+        group: root

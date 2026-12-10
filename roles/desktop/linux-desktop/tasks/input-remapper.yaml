@@ -6,7 +6,8 @@
 # Included from linux-desktop's main tasks when
 # linux_desktop_config.input_remapper.install is true. Installs input-remapper
 # (the distro archive package on Ubuntu, the pinned upstream .deb on Debian —
-# see the install tasks below), removes the superseded xbindkeys, xvkbd and ~/.xbindkeysrc, enables the system daemon, and — when any presets
+# see the install tasks below), removes the superseded xbindkeys, xvkbd and ~/.xbindkeysrc, enables the system daemon,
+# adds the user to the group named after it (the GUI needs it), and — when any presets
 # are configured — deploys per-user presets + autoload config for the desktop user.
 # Presets are data-driven via linux_desktop_config.input_remapper.presets and rendered
 # into ~/.config/input-remapper-2/. The package's XDG autostart applies them on the
@@ -85,6 +86,23 @@
         enabled: true
         state: started
         daemon_reload: true
+
+    # The GUI chowns its runtime dirs (/tmp/input-remapper-*) to group=<username>.
+    # When a group named after the user exists but the user is not in it (e.g. the
+    # primary group is "users"), that chown fails with EPERM and the GUI crashes on
+    # start. Add the user to that group so the GUI works (takes effect on next login).
+    - name: Look up a group named after the desktop user
+      ansible.builtin.getent:
+        database: group
+        key: "{{ linux_desktop_config.user }}"
+        fail_key: false
+
+    - name: Add the desktop user to the group named after it (input-remapper GUI chown)
+      ansible.builtin.user:
+        name: "{{ linux_desktop_config.user }}"
+        groups: "{{ linux_desktop_config.user }}"
+        append: true
+      when: (ansible_facts.getent_group | default({})).get(linux_desktop_config.user) is not none
 
     # ============================== User configuration ============================== #
     # Presets are optional: only deployed when the desktop user has any configured.

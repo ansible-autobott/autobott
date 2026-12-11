@@ -10,7 +10,7 @@ UMask={{ whisparr_config.service.umask }}
 
 User={{ whisparr_config.user.name }}
 Group={{ whisparr_config.user.group }}
-ExecStart={{ whisparr_config.paths.base_dir }}/install/Whisparr/Whisparr -nobrowser -data={{ whisparr_config.paths.data_dir }}
+ExecStart={{ whisparr_config.paths.base_dir }}/install/latest/Whisparr/Whisparr -nobrowser -data={{ whisparr_config.paths.data_dir }}
 TimeoutStopSec=20
 KillMode=process
 Restart=on-failure

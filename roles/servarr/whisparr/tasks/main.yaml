@@ -46,22 +46,66 @@
         - "{{ whisparr_config.paths.base_dir }}/install"
         - "{{ whisparr_config.paths.data_dir }}"
 
-    - name: Unarchive Whisparr release
-      ansible.builtin.unarchive:
-        src: "{{ whisparr_config.download_url }}"
-        dest: "{{ whisparr_config.paths.base_dir }}/install"
-        owner: "{{ whisparr_config.user.name }}"
-        group: "{{ whisparr_config.user.group }}"
-        remote_src: true
-        creates: "{{ whisparr_config.paths.base_dir }}/install/Whisparr/LICENSE.md"
-
-    - name: Ensure correct permissions on Whisparr directory
+    - name: Create Whisparr version directory
       ansible.builtin.file:
-        path: "{{ whisparr_config.paths.base_dir }}/install"
+        path: "{{ whisparr_config.paths.base_dir }}/install/{{ whisparr_config.version }}"
         state: directory
         owner: "{{ whisparr_config.user.name }}"
         group: "{{ whisparr_config.user.group }}"
-        recurse: true
+        mode: "0755"
+
+    - name: Download Whisparr tarball
+      ansible.builtin.get_url:
+        url: "https://github.com/Whisparr/Whisparr/releases/download/v{{ whisparr_config.version }}/Whisparr.{{ whisparr_config.version }}.linux-x64.tar.gz"
+        dest: "{{ whisparr_config.paths.base_dir }}/install/whisparr-{{ whisparr_config.version }}.linux-x64.tar.gz"
+        owner: "{{ whisparr_config.user.name }}"
+        group: "{{ whisparr_config.user.group }}"
+        mode: "0644"
+        checksum: "sha256:{{ whisparr_checksums[whisparr_config.version] }}"
+
+    - name: Extract Whisparr tarball
+      ansible.builtin.unarchive:
+        src: "{{ whisparr_config.paths.base_dir }}/install/whisparr-{{ whisparr_config.version }}.linux-x64.tar.gz"
+        dest: "{{ whisparr_config.paths.base_dir }}/install/{{ whisparr_config.version }}"
+        remote_src: true
+        owner: "{{ whisparr_config.user.name }}"
+        group: "{{ whisparr_config.user.group }}"
+        creates: "{{ whisparr_config.paths.base_dir }}/install/{{ whisparr_config.version }}/Whisparr/Whisparr"
+
+    - name: Link Whisparr version to latest
+      ansible.builtin.file:
+        src: "{{ whisparr_config.paths.base_dir }}/install/{{ whisparr_config.version }}"
+        dest: "{{ whisparr_config.paths.base_dir }}/install/latest"
+        state: link
+      notify: restart whisparr
+
+    - name: Find old Whisparr tarballs
+      ansible.builtin.find:
+        paths: "{{ whisparr_config.paths.base_dir }}/install"
+        patterns: "whisparr-*.linux-x64.tar.gz"
+      register: whisparr_tarballs
+
+    - name: Delete outdated Whisparr tarballs
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: absent
+      loop: "{{ whisparr_tarballs.files }}"
+      when: "'whisparr-' ~ whisparr_config.version ~ '.linux-x64.tar.gz' not in item.path"
+
+    # also removes the pre-versioned install/Whisparr directory
+    - name: Find old Whisparr extracted directories
+      ansible.builtin.find:
+        paths: "{{ whisparr_config.paths.base_dir }}/install"
+        file_type: directory
+        patterns: "*"
+      register: whisparr_dirs
+
+    - name: Delete outdated Whisparr extracted directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: absent
+      loop: "{{ whisparr_dirs.files }}"
+      when: item.path | basename != whisparr_config.version
 
     - name: Configure systemd service for Whisparr
       ansible.builtin.template:

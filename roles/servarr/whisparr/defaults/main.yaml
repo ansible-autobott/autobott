@@ -10,7 +10,8 @@ run_role_whisparr: false
 whisparr: {}
 # Default configuration structure
 whisparr_defaults:
-  download_url: "http://whisparr.servarr.com/v1/update/nightly/updatefile?os=linux&runtime=netcore&arch=x64"
+  # GitHub release tag without the leading "v": https://github.com/Whisparr/Whisparr/releases
+  version: "2.3.0-release.455"
   # User and group configuration
   user:
     name: whisparr
@@ -29,3 +30,7 @@ whisparr_defaults:
     # set to something like 0022 (755) or 0007 (770), will be ommited if empty
     umask: ""
     auth_method: "External" # Basic | Forms | External | None
+
+# Supported Whisparr versions and checksums (linux-x64 tarball)
+whisparr_checksums:
+  "2.3.0-release.455": "02848ec54160413f02a305daaff16a8a59e643b2084979372355bf759fc98b62"

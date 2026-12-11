@@ -633,9 +633,7 @@
         #   - kglobalshortcutsrc: desktop-file actions live under
         #     [services][<desktop id>] and the value is only the key sequence. These
         #     replace the stock Meta+Shift+Print / Meta+Print. kglobalaccel reads this
-        #     file at login, so the new shortcuts work after the next login. A
-        #     running session keeps its old shortcuts until then, so a run that
-        #     changes one prints a reminder to log out.
+        #     file at login; a running session gets them over D-Bus further below.
         #   - _launch is Spectacle's own launch action; its .desktop default binds it
         #     to "Print,Meta+Shift+S", so we drop Meta+Shift+S from it (keeping Print
         #     -> open Spectacle) to free that key for the region capture below.
@@ -696,15 +694,79 @@
           loop_control:
             label: "{{ item.item[1] }} {{ item.item[-2] }}={{ item.item[-1] }}"
 
+        # A running session's kglobalaccel keeps its shortcuts in memory and saves them
+        # back over kglobalshortcutsrc, so the file write above alone is lost. It also
+        # refuses a key another action holds (e.g. a leftover Plasma 5 khotkeys custom
+        # shortcut on Meta+Shift+S). So when the user is logged in, set the shortcuts
+        # over D-Bus too: free the key from its current owner, then assign it. Keys are
+        # Qt key combinations as ints: Meta 0x10000000 | Shift 0x02000000 | Key_S 0x53.
+        - name: Look up the desktop user's UID
+          ansible.builtin.getent:
+            database: passwd
+            key: "{{ linux_desktop_config.user }}"
+
+        - name: Check for a running session bus of the desktop user
+          ansible.builtin.stat:
+            path: "/run/user/{{ ansible_facts.getent_passwd[linux_desktop_config.user][1] }}/bus"
+          register: kde_screenshots_bus
+
+        - name: Apply the Spectacle shortcuts to the running KDE session
+          ansible.builtin.shell:
+            executable: /bin/bash
+            cmd: |
+              set -euo pipefail
+              gd() {
+                gdbus call --session --dest org.kde.kglobalaccel --object-path /kglobalaccel \
+                  --method "org.kde.KGlobalAccel.$1" "${@:2}"
+              }
+              # a user bus without a Plasma session (e.g. only an SSH login): nothing to do
+              if ! gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+                  --method org.freedesktop.DBus.NameHasOwner org.kde.kglobalaccel | grep -q true; then
+                echo "no plasma session"
+                exit 0
+              fi
+              id="['org.kde.spectacle.desktop', '{{ item.action }}', '', '']"
+              want="([([{{ item.key }}, 0, 0, 0],)],)"
+              [ "$(gd shortcutKeys "$id")" = "$want" ] && exit 0
+              # owner prints as (['component', 'action', ...],) or (@as [],) when free
+              owner=$(gd action {{ item.key }})
+              case "$owner" in
+                *"[]"*) ;;
+                *) gd setForeignShortcutKeys "${owner:1:-2}" "@a(ai) []" > /dev/null ;;
+              esac
+              gd setForeignShortcutKeys "$id" "[([{{ item.key }}, 0, 0, 0],)]" > /dev/null
+              if [ "$(gd shortcutKeys "$id")" != "$want" ]; then
+                echo "kglobalaccel did not accept {{ item.name }} for {{ item.action }}" >&2
+                exit 1
+              fi
+              echo "changed (was held by: $owner)"
+          become: true
+          become_user: "{{ linux_desktop_config.user }}"
+          environment:
+            DBUS_SESSION_BUS_ADDRESS: "unix:path={{ kde_screenshots_bus.stat.path }}"
+          when: kde_screenshots_bus.stat.exists
+          register: kde_screenshots_live
+          changed_when: "'changed' in kde_screenshots_live.stdout"
+          loop:
+            - { action: RectangularRegionScreenShot, name: Meta+Shift+S, key: 301989971 }
+            - { action: ActiveWindowScreenShot, name: Meta+Shift+W, key: 301989975 }
+          loop_control:
+            label: "{{ item.action }}={{ item.name }}"
+
         - name: Remind to log out for the new Spectacle shortcuts
           ansible.builtin.debug:
             msg: >-
-              The Spectacle global shortcuts of {{ linux_desktop_config.user }} changed.
-              kglobalaccel only reads them at login: log out and back in for
-              Meta+Shift+S / Meta+Shift+W to take effect.
-          when: >-
-            kde_screenshots_written.results
-            | selectattr('changed')
-            | map(attribute='item.item.1')
-            | select('equalto', 'kglobalshortcutsrc')
-            | list | length > 0
+              The Spectacle global shortcuts of {{ linux_desktop_config.user }} changed, but
+              no session of that user is running. kglobalaccel reads them at the next login.
+              If a key does not work then, another shortcut holds it: run the playbook again
+              while logged in, and it moves the key to Spectacle.
+          when:
+            - >-
+              not kde_screenshots_bus.stat.exists
+              or (kde_screenshots_live.results | map(attribute='stdout') | select('equalto', 'no plasma session') | list | length > 0)
+            - >-
+              kde_screenshots_written.results
+              | selectattr('changed')
+              | map(attribute='item.item.1')
+              | select('equalto', 'kglobalshortcutsrc')
+              | list | length > 0

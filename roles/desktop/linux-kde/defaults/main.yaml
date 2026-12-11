@@ -51,8 +51,8 @@ linux_kde_defaults:
   # Spectacle screenshot shortcuts for the primary desktop user: Meta+Shift+S
   # captures a region, Meta+Shift+W the active window. Each capture is saved to
   # ~/Screenshots as JPG and copied to the clipboard, and a notification plays a
-  # sound. No Spectacle window opens. The shortcuts work after the user's next
-  # login.
+  # sound. No Spectacle window opens. A logged-in user gets the shortcuts at once
+  # (taken over from any other action that holds the key); otherwise at next login.
   add_kde_screenshots: false
 
 # Pinned Twemoji colour emoji font (Mozilla COLR/CPAL build) installed and set as

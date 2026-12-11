@@ -98,7 +98,11 @@ linux_desktop_defaults:
     # Presets rendered per user; each is added to autoload. Empty by default and only
     # deployed when install is true. Templates resolve against this role's templates/
     # dir. Example — a Logitech M500s tilt-wheel mapped to Ctrl+PgUp/PgDn (the
-    # input-remapper/presets/m500s.json template ships with this role):
+    # input-remapper/presets/m500s.json template ships with this role).
+    # Preset output symbols must use evdev names (KEY_LEFTCTRL, KEY_PAGEUP, ...), not
+    # X keysyms (Control_L, Prior): the systemd daemon only knows X keysyms from the
+    # xmodmap.json the GUI writes inside a desktop session, so keysym presets fail
+    # with "Unknown key" on autoload.
     #   presets:
     #     - device: "Logitech Advanced Corded Mouse M500s"
     #       name: "new preset"

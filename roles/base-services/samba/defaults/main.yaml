@@ -33,6 +33,9 @@ samba_defaults:
     # When false, Samba keeps original filenames (e.g. with colons) instead of
     # converting them to 8.3 DOS format. Can be overridden per share.
     mangled_names: false
+    # Enable SMB3 POSIX extensions. Clients that mount with the "posix" option
+    # get POSIX file names and modes; force user/group still apply on the server.
+    smb3_unix_extensions: true
 
   # Default share settings, can be overwritten per share
   share_defaults:
@@ -55,6 +58,10 @@ samba_defaults:
     # Prevent Samba from mangling filenames with characters illegal on Windows (e.g. colons).
     # Set to false to keep original filenames; Windows clients won't be able to open them.
     mangled_names: false
+    # Allow clients to cache files (oplocks / SMB2 leases). Samba only breaks them for
+    # changes made through Samba: set to false on shares that local processes also
+    # write to, otherwise clients may see stale files until they remount.
+    oplocks: true
 
   # list of users that have access to samba
   # Important these are system users, samba role will not create them.

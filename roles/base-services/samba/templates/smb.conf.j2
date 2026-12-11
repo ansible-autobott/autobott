@@ -80,6 +80,11 @@ mangled names = {{ samba_config.global.mangled_names | default(true) | lower }}
 
 unix extensions = yes
 
+# SMB3 POSIX extensions: clients that mount with the "posix" option get POSIX
+# file names (e.g. trailing dots, colons) and real modes/owners.
+# "unix extensions" above only applies to SMB1.
+smb3 unix extensions = {{ samba_config.global.smb3_unix_extensions | lower }}
+
 
 # ===================================================================================================
 # SHARES
@@ -127,6 +132,10 @@ unix extensions = yes
   # Override global mangled names setting for this share.
   # Set to no to keep original filenames with characters illegal on Windows (e.g. colons).
   mangled names = {{ share.mangled_names | default(samba_config.share_defaults.mangled_names) | lower }}
+
+  # Client-side caching (oplocks / SMB2 leases). Disable when files also change
+  # directly on the server, so clients do not keep stale data.
+  oplocks = {{ share.oplocks | default(samba_config.share_defaults.oplocks) | lower }}
 
 {% endif %}
 {% endfor %}

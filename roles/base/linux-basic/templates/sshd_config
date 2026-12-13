@@ -109,7 +109,9 @@ X11Forwarding {{ 'yes' if linux_basic.ssh.x11_forwarding | default(false) else '
 AcceptEnv LANG LC_*
 
 # disable fancy ssh stuff
+# (local TCP forwarding can be re-enabled for one group, see the "SSH tunnels" Match block below)
 AllowTcpForwarding no
+AllowStreamLocalForwarding no
 PermitTunnel no
 AllowAgentForwarding no
 
@@ -137,6 +139,7 @@ Match Group {{ item.group_name }}
         Subsystem sftp internal-sftp
 
         AllowTcpForwarding no
+        AllowStreamLocalForwarding no
         X11Forwarding no
         PermitTunnel no
         AllowAgentForwarding no
@@ -151,10 +154,35 @@ Match User {{ item.user_name }}
         Subsystem sftp internal-sftp
 
         AllowTcpForwarding no
+        AllowStreamLocalForwarding no
         X11Forwarding no
         PermitTunnel no
         AllowAgentForwarding no
 
 {% endif %}
 {% endfor %}
+{% endif %}
+{% set tunnel_group = linux_basic.ssh.tunnel_group_name | default('') %}
+{% if tunnel_group | length > 0 %}
+{# sshd compares PermitOpen hosts literally, so a loopback entry is expanded to every loopback spelling for that port #}
+{% set loopback_names = ['localhost', '127.0.0.1', '[::1]'] %}
+{% set tunnel = namespace(dest=[]) %}
+{% for entry in linux_basic.ssh.tunnel_permit_open | default([]) %}
+{% set dest_host, dest_port = entry.rsplit(':', 1) %}
+{% if dest_host in loopback_names %}
+{% set tunnel.dest = tunnel.dest + loopback_names | map('regex_replace', '$', ':' ~ dest_port) | list %}
+{% else %}
+{% set tunnel.dest = tunnel.dest + [entry] %}
+{% endif %}
+{% endfor %}
+
+# ============================================
+# SSH tunnels:
+# ============================================
+# Members of {{ tunnel_group }} may open local (-L) TCP forwards, only to the listed destinations.
+# Remote (-R) forwards, unix-socket forwards and tun devices stay disabled.
+# Placed after the sftp jails: sshd uses the first match per keyword, so a jailed user stays without forwarding.
+Match Group {{ tunnel_group }}
+        AllowTcpForwarding local
+        PermitOpen {{ tunnel.dest | unique | join(' ') if tunnel.dest | length > 0 else 'none' }}
 {% endif %}

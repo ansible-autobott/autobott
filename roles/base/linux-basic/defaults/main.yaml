@@ -43,6 +43,17 @@ linux_basic_defaults:
     x11_forwarding: false
     # special group that will allow passwd auth, default only ssh keys are allowed
     pw_auth_group_name: ""
+    # group whose members may open local SSH tunnels (ssh -L); "" keeps all forwarding disabled.
+    # The role creates the group; add users to it yourself. Remote (-R) and unix-socket forwarding stay off.
+    tunnel_group_name: ""
+    # destinations the tunnel group may reach, as "host:port" entries (sshd PermitOpen syntax).
+    # Opt-in only: an empty list allows no destination. sshd matches the host string literally;
+    # the role expands a loopback entry (localhost, 127.0.0.1 or [::1]) to all three spellings
+    # for that port, any other host must be listed in the exact form the client uses.
+    # tunnel_permit_open:
+    #   - "localhost:3306"
+    #   - "localhost:9090"
+    tunnel_permit_open: []
 
     # Use openssh-client's per-user systemd agent (ssh-agent.socket, listening on
     # /run/user/<uid>/openssh_agent) as every user's fallback ssh agent, so ssh, git and

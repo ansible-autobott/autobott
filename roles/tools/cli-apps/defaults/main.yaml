@@ -32,7 +32,7 @@ cli_apps_available:
 # ----- ytdlp -----
 ytdlp_defaults:
   # https://github.com/yt-dlp/yt-dlp/releases
-  version: "2023.11.16"
+  version: "2026.12.12"
 
 # ----- candy-tools (shared apt repo: dibs, linux-candy, todo) -----
 # https://candy-tools.github.io/debian-repo/

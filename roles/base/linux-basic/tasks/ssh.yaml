@@ -22,9 +22,25 @@
         fail_msg: >-
           Invalid sftp_jails entry: must define exactly one of 'group_name' or 'user_name', not both or neither
           ({{ item }}).
-      loop: "{{ sftp_jails | default([]) }}"
+      loop: "{{ linux_basic.ssh.sftp_jails | default([]) }}"
       loop_control:
         label: "{{ item.group_name | default('') ~ item.user_name | default('') }}"
+
+    - name: Fail if a tunnel_permit_open entry is not host:port
+      ansible.builtin.assert:
+        that:
+          - item is string
+          - item is match('^(\[[0-9A-Fa-f:.]+\]|[^\s:\[\]]+):([0-9]{1,5}|\*)$')
+        fail_msg: >-
+          Invalid linux_basic.ssh.tunnel_permit_open entry '{{ item }}': use "host:port",
+          "[ipv6]:port" or "host:*".
+      loop: "{{ linux_basic.ssh.tunnel_permit_open | default([]) }}"
+
+    - name: Create group for SSH tunnels
+      ansible.builtin.group:
+        name: "{{ linux_basic.ssh.tunnel_group_name }}"
+        state: present
+      when: linux_basic.ssh.tunnel_group_name | default('') | length > 0
 
     - name: Deploy sshd_config
       ansible.builtin.template:

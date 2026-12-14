@@ -6,7 +6,7 @@
   when:
     - run_role_dev_ai | bool
   tags:
-    - role_dev_ai
+    - dev-ai
     - tools-all
   block:
     # A selection whose entries are all commented out parses as null: treat it
@@ -37,7 +37,7 @@
         dev_ai_arch: "{{ dev_ai_arch_names[ansible_facts.architecture] | default(ansible_facts.architecture) }}"
 
     # --- app catalog (one import_tasks per app; selection via dev_ai_config) ---
-    # The whole role is driven by a single tag (role_dev_ai, on the block above);
+    # The whole role is driven by a single tag (dev-ai, on the block above);
     # there are no per-app tags. Running the role tag runs every selected app's
     # (idempotent) tasks.
     - name: Herdr
@@ -55,6 +55,9 @@
     - name: GitHub Copilot desktop app
       ansible.builtin.import_tasks: apps/copilot-desktop.yaml
       when: "'copilot-desktop' in dev_ai_config"
+    - name: OpenChamber
+      ansible.builtin.import_tasks: apps/openchamber.yaml
+      when: "'openchamber' in dev_ai_config"
     - name: MCP Inspector
       ansible.builtin.import_tasks: apps/mcp-inspector.yaml
       when: "'mcp-inspector' in dev_ai_config"

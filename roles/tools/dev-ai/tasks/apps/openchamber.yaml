@@ -1,0 +1,57 @@
+---
+# ============================================================================================================
+# openchamber — OpenChamber desktop app, a workspace for the OpenCode coding agent (OpenCode is bundled)
+# https://github.com/openchamber/openchamber/releases  (version -> arch -> sha256 of OpenChamber-<version>-linux-<arch>.deb)
+#
+# Installed to /opt/OpenChamber, started from the app menu; there is no command on the PATH.
+# The .deb build does not update itself, it only offers new versions. Bump the version here instead: one
+# installed from inside the app is replaced by the version selected here on the next run.
+# ============================================================================================================
+- name: Resolve the selected OpenChamber version
+  ansible.builtin.set_fact:
+    openchamber_version: "{{ (dev_ai_config['openchamber'] | default({}, true)).version | default(openchamber_default_version, true) }}"
+
+- name: Validate the selected OpenChamber version is available
+  ansible.builtin.assert:
+    that:
+      - openchamber_version in openchamber_versions
+      - dev_ai_arch in openchamber_versions[openchamber_version]
+    fail_msg: >-
+      Unknown openchamber version '{{ openchamber_version }}' for {{ dev_ai_arch }}.
+      Available: {{ openchamber_versions | dict2items | selectattr('value', 'contains', dev_ai_arch) | map(attribute='key') | join(', ') }}
+
+- name: Get current OpenChamber version
+  ansible.builtin.command: "dpkg-query -W -f='${Version}' openchamber"
+  register: openchamber_current_version
+  failed_when: false
+  changed_when: false
+
+- name: Install or update OpenChamber
+  when: openchamber_current_version.stdout != openchamber_version
+  block:
+    - name: Create OpenChamber download dir
+      ansible.builtin.file:
+        path: "/tmp/openchamber"
+        state: directory
+        mode: "0700"
+        owner: root
+        group: root
+
+    - name: Download OpenChamber
+      ansible.builtin.get_url:
+        url: "{{ openchamber_base_url }}/v{{ openchamber_version }}/OpenChamber-{{ openchamber_version }}-linux-{{ dev_ai_arch }}.deb"
+        dest: "/tmp/openchamber/openchamber.deb"
+        checksum: "sha256:{{ openchamber_versions[openchamber_version][dev_ai_arch] }}"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Install OpenChamber .deb file
+      ansible.builtin.apt:
+        deb: "/tmp/openchamber/openchamber.deb"
+        allow_downgrade: true
+
+    - name: Remove OpenChamber download dir
+      ansible.builtin.file:
+        path: "/tmp/openchamber"
+        state: absent

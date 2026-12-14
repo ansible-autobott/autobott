@@ -1,0 +1,48 @@
+---
+# ============================================================================================================
+# VSCodium package, pinned by version + sha256. The .deb adds no apt repository.
+# ============================================================================================================
+- name: Get current VSCodium version
+  ansible.builtin.command: "dpkg-query -W -f='${Version}' codium"
+  register: vscodium_current_version
+  failed_when: false
+  changed_when: false
+  check_mode: false # read-only
+
+- name: Install or update VSCodium
+  when: vscodium_current_version.stdout != vscodium_config.version
+  block:
+    - name: Create VSCodium download dir
+      ansible.builtin.file:
+        path: "/tmp/vscodium"
+        state: directory
+        mode: "0700"
+        owner: root
+        group: root
+
+    # skipped in --check, which does not create the download dir
+    - name: Download VSCodium
+      when: not ansible_check_mode
+      ansible.builtin.get_url:
+        url: "{{ vscodium_base_url }}/{{ vscodium_config.version }}/codium_{{ vscodium_config.version }}_{{ vscodium_arch }}.deb"
+        dest: "/tmp/vscodium/codium.deb"
+        checksum: "sha256:{{ vscodium_versions[vscodium_config.version][vscodium_arch] }}"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Install VSCodium .deb file
+      when: not ansible_check_mode
+      ansible.builtin.apt:
+        deb: "/tmp/vscodium/codium.deb"
+        allow_downgrade: true
+
+    - name: Remove VSCodium download dir
+      ansible.builtin.file:
+        path: "/tmp/vscodium"
+        state: absent
+
+- name: Install the default editor font
+  ansible.builtin.apt:
+    name: fonts-jetbrains-mono
+    state: present

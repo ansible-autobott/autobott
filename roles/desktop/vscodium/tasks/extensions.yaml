@@ -1,0 +1,116 @@
+---
+# ============================================================================================================
+# VSCodium extensions of the desktop user (~/.vscode-oss/extensions), pinned by version + sha256.
+# ============================================================================================================
+# The tasks below run as the desktop user (become_user); Ansible needs setfacl to
+# hand its temp files to an unprivileged user.
+- name: Ensure acl is installed
+  ansible.builtin.apt:
+    name: acl
+    state: present
+
+# prints one "<publisher>.<name>@<version>" per line, ids in lower case
+- name: List the installed VSCodium extensions
+  become: true
+  become_user: "{{ linux_desktop_config.user }}"
+  ansible.builtin.command:
+    cmd: codium --list-extensions --show-versions
+    chdir: "{{ vscodium_home }}"
+  environment:
+    HOME: "{{ vscodium_home }}"
+  register: vscodium_installed_extensions
+  changed_when: false
+  check_mode: false # read-only
+  # --check on a host without VSCodium: there is no codium command yet
+  when: not ansible_check_mode or vscodium_current_version.rc == 0
+
+- name: Resolve which VSCodium extensions to change
+  ansible.builtin.set_fact:
+    vscodium_extensions_install: >-
+      {%- set todo = [] -%}
+      {%- for id, version in vscodium_config.extensions.items() if version -%}
+      {%- if (id ~ '@' ~ version) | lower not in vscodium_installed -%}
+      {%- set sha256 = vscodium_extension_versions[id][version] -%}
+      {%- set native = sha256 is mapping -%}
+      {%- set platform = vscodium_platforms[vscodium_arch] -%}
+      {%- if id in vscodium_extension_github_repos -%}
+      {%- set url = vscodium_extensions_github_base_url ~ '/' ~ vscodium_extension_github_repos[id]
+        ~ '/releases/download/v' ~ version ~ '/' ~ id.split('.', 1)[1] ~ '-' ~ version ~ '.vsix' -%}
+      {%- else -%}
+      {%- set url = vscodium_extensions_base_url ~ '/' ~ id | replace('.', '/', 1)
+        ~ ('/' ~ platform if native else '') ~ '/' ~ version
+        ~ '/file/' ~ id ~ '-' ~ version ~ ('@' ~ platform if native else '') ~ '.vsix' -%}
+      {%- endif -%}
+      {%- set _ = todo.append({
+        'id': id,
+        'version': version,
+        'sha256': sha256[vscodium_arch] if native else sha256,
+        'url': url
+      }) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ todo }}
+    vscodium_extensions_remove: >-
+      {{ vscodium_config.extensions | dict2items | rejectattr('value') | map(attribute='key') | map('lower')
+      | select('in', vscodium_installed | map('split', '@') | map('first') | list) | reverse | list }}
+  vars:
+    vscodium_installed: "{{ vscodium_installed_extensions.stdout_lines | default([]) | map('lower') }}"
+
+# in reverse order: an extension goes before the ones it needs
+- name: Remove VSCodium extensions set to false
+  become: true
+  become_user: "{{ linux_desktop_config.user }}"
+  ansible.builtin.command:
+    cmd: "codium --uninstall-extension {{ item }}"
+    chdir: "{{ vscodium_home }}"
+  environment:
+    HOME: "{{ vscodium_home }}"
+  loop: "{{ vscodium_extensions_remove }}"
+  changed_when: true
+
+- name: Install or update VSCodium extensions
+  when: vscodium_extensions_install | length > 0
+  block:
+    # root-owned, so only root can change a file between the checksum test and the install
+    - name: Create extension download dir
+      ansible.builtin.file:
+        path: "/tmp/vscodium-extensions"
+        state: directory
+        mode: "0755"
+        owner: root
+        group: root
+
+    # skipped in --check, which does not create the download dir
+    - name: Download extensions
+      when: not ansible_check_mode
+      ansible.builtin.get_url:
+        url: "{{ item.url }}"
+        dest: "/tmp/vscodium-extensions/{{ item.id }}.vsix"
+        checksum: "sha256:{{ item.sha256 }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ vscodium_extensions_install }}"
+      loop_control:
+        label: "{{ item.id }} {{ item.version }}"
+
+    # --force also allows a downgrade. Without --do-not-include-pack-dependencies VSCodium
+    # would fetch the dependencies itself, unpinned.
+    - name: Install extensions
+      when: not ansible_check_mode
+      become: true
+      become_user: "{{ linux_desktop_config.user }}"
+      ansible.builtin.command:
+        cmd: "codium --install-extension /tmp/vscodium-extensions/{{ item.id }}.vsix --force --do-not-include-pack-dependencies"
+        chdir: "{{ vscodium_home }}"
+      environment:
+        HOME: "{{ vscodium_home }}"
+      loop: "{{ vscodium_extensions_install }}"
+      loop_control:
+        label: "{{ item.id }} {{ item.version }}"
+      changed_when: true
+
+    - name: Remove extension download dir
+      ansible.builtin.file:
+        path: "/tmp/vscodium-extensions"
+        state: absent

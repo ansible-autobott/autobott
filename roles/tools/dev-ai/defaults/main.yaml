@@ -18,6 +18,7 @@ run_role_dev_ai: true
 #       version: "2.1.267"
 #     pi:
 #     copilot-cli:
+#     copilot-desktop:
 #     mcp-inspector:
 #       version: "2.16.0"
 dev_ai_config: {}
@@ -28,6 +29,7 @@ dev_ai_available:
   - claude-code
   - pi
   - copilot-cli
+  - copilot-desktop
   - mcp-inspector
 
 # Host CPU architecture (ansible_facts.architecture) -> its Debian name, which keys the
@@ -36,7 +38,7 @@ dev_ai_arch_names:
   x86_64: amd64
   aarch64: arm64
 
-# claude-code and copilot-cli name their Linux builds the Node way (Debian arch -> platform).
+# claude-code, copilot-cli and copilot-desktop name their Linux builds the Node way (Debian arch -> platform).
 dev_ai_platforms:
   amd64: linux-x64
   arm64: linux-arm64
@@ -97,6 +99,16 @@ copilot_cli_versions:
     amd64: "42f40c08ff8a8ff78522161e4b5e2b86340ad8bb0853a5f1aa64ce65b48d007b"
     arm64: "e263f5f9eb0db5dddf5775ac98c437e27743857ce0ba310f08f2338aebd1107d"
 copilot_cli_base_url: "https://github.com/github/copilot-cli/releases/download"
+
+# ----- copilot-desktop (GitHub Copilot desktop app) -----
+# A GUI app: select it on desktop hosts only.
+# https://github.com/github/app/releases  (version -> arch -> sha256 of GitHub-Copilot-<platform>.deb)
+copilot_desktop_default_version: "1.7.0"
+copilot_desktop_versions:
+  "1.7.0":
+    amd64: "aabaabfda84c065174be5f8cfdfd6be89af8a676868cad4e5750989dd1c26beb"
+    arm64: "17ad22431d6664d5a87fc238d8bb123ddec5f85a993f1e2dec976c3b1ac1a6a8"
+copilot_desktop_base_url: "https://github.com/github/app/releases/download"
 
 # ----- mcp-inspector (MCP Inspector) -----
 # https://www.npmjs.com/package/@modelcontextprotocol/inspector  (npm only, no checksum:

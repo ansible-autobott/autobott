@@ -1,0 +1,56 @@
+---
+# ============================================================================================================
+# copilot-desktop — GitHub Copilot desktop app
+# https://github.com/github/app/releases  (version -> arch -> sha256 of GitHub-Copilot-<platform>.deb)
+#
+# The Debian package and its binary are both called `github` (/usr/bin/github).
+# The .deb build does not update itself; bump the version here instead.
+# ============================================================================================================
+- name: Resolve the selected Copilot desktop version
+  ansible.builtin.set_fact:
+    copilot_desktop_version: "{{ (dev_ai_config['copilot-desktop'] | default({}, true)).version | default(copilot_desktop_default_version, true) }}"
+
+- name: Validate the selected Copilot desktop version is available
+  ansible.builtin.assert:
+    that:
+      - copilot_desktop_version in copilot_desktop_versions
+      - dev_ai_arch in copilot_desktop_versions[copilot_desktop_version]
+    fail_msg: >-
+      Unknown copilot-desktop version '{{ copilot_desktop_version }}' for {{ dev_ai_arch }}.
+      Available: {{ copilot_desktop_versions | dict2items | selectattr('value', 'contains', dev_ai_arch) | map(attribute='key') | join(', ') }}
+
+- name: Get current Copilot desktop version
+  ansible.builtin.command: "dpkg-query -W -f='${Version}' github"
+  register: copilot_desktop_current_version
+  failed_when: false
+  changed_when: false
+
+- name: Install or update Copilot desktop
+  when: copilot_desktop_current_version.stdout != copilot_desktop_version
+  block:
+    - name: Create Copilot desktop download dir
+      ansible.builtin.file:
+        path: "/tmp/copilot-desktop"
+        state: directory
+        mode: "0700"
+        owner: root
+        group: root
+
+    - name: Download Copilot desktop
+      ansible.builtin.get_url:
+        url: "{{ copilot_desktop_base_url }}/v{{ copilot_desktop_version }}/GitHub-Copilot-{{ dev_ai_platforms[dev_ai_arch] }}.deb"
+        dest: "/tmp/copilot-desktop/copilot-desktop.deb"
+        checksum: "sha256:{{ copilot_desktop_versions[copilot_desktop_version][dev_ai_arch] }}"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Install Copilot desktop .deb file
+      ansible.builtin.apt:
+        deb: "/tmp/copilot-desktop/copilot-desktop.deb"
+        allow_downgrade: true
+
+    - name: Remove Copilot desktop download dir
+      ansible.builtin.file:
+        path: "/tmp/copilot-desktop"
+        state: absent

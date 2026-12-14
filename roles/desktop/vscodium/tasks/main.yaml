@@ -1,0 +1,66 @@
+---
+# ============================================================================================================
+# VSCodium Role - Main Tasks
+# ============================================================================================================
+- name: Main VSCodium block
+  tags:
+    - vscodium
+    - linux-desktop-all
+  when:
+    - run_role_vscodium | bool
+  block:
+    # A section whose entries are all commented out parses as null: ignore it, so it
+    # does not replace the role's defaults.
+    - name: Set merged VSCodium configuration
+      ansible.builtin.set_fact:
+        vscodium_config: "{{ vscodium_defaults | combine(vscodium_overrides, recursive=true) }}"
+        vscodium_arch: "{{ vscodium_arch_names[ansible_facts.architecture] | default(ansible_facts.architecture) }}"
+      vars:
+        vscodium_overrides: "{{ vscodium | default({}, true) | dict2items | rejectattr('value', 'none') | items2dict }}"
+
+    - name: Validate the selected VSCodium version is available
+      ansible.builtin.assert:
+        that:
+          - vscodium_config.version in vscodium_versions
+          - vscodium_arch in vscodium_versions[vscodium_config.version]
+        fail_msg: >-
+          Unknown VSCodium version '{{ vscodium_config.version }}' for {{ vscodium_arch }}.
+          Available: {{ vscodium_versions | dict2items | selectattr('value', 'contains', vscodium_arch) | map(attribute='key') | join(', ') }}
+
+    - name: Validate the selected VSCodium extensions are available
+      ansible.builtin.assert:
+        that:
+          - item.value is false or item.value in vscodium_extension_catalog
+          - item.value is false or vscodium_extension_catalog[item.value] is string or vscodium_arch in vscodium_extension_catalog[item.value]
+        fail_msg: >-
+          Unknown version '{{ item.value }}' of VSCodium extension '{{ item.key }}' for {{ vscodium_arch }}.
+          Available: {{ vscodium_extension_catalog.keys() | list | join(', ') | default('none', true) }}
+        quiet: true
+      vars:
+        vscodium_extension_catalog: "{{ vscodium_extension_versions[item.key] | default({}) }}"
+      loop: "{{ vscodium_config.extensions | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+
+    - name: Install VSCodium
+      ansible.builtin.import_tasks: install.yaml
+
+    # --- per-user part ---
+    - name: Look up the desktop user
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ linux_desktop_config.user }}"
+
+    - name: Set the desktop user's home
+      ansible.builtin.set_fact:
+        vscodium_home: "{{ ansible_facts.getent_passwd[linux_desktop_config.user][4] }}"
+
+    - name: Set the desktop user's VSCodium config dir
+      ansible.builtin.set_fact:
+        vscodium_user_dir: "{{ vscodium_home }}/.config/VSCodium/User"
+
+    - name: Install VSCodium extensions
+      ansible.builtin.import_tasks: extensions.yaml
+
+    - name: Configure VSCodium
+      ansible.builtin.import_tasks: config.yaml

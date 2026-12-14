@@ -19,6 +19,7 @@ run_role_dev_ai: true
 #     pi:
 #     copilot-cli:
 #     copilot-desktop:
+#     openchamber:
 #     mcp-inspector:
 #       version: "2.16.0"
 dev_ai_config: {}
@@ -30,6 +31,7 @@ dev_ai_available:
   - pi
   - copilot-cli
   - copilot-desktop
+  - openchamber
   - mcp-inspector
 
 # Host CPU architecture (ansible_facts.architecture) -> its Debian name, which keys the
@@ -109,6 +111,16 @@ copilot_desktop_versions:
     amd64: "aabaabfda84c065174be5f8cfdfd6be89af8a676868cad4e5750989dd1c26beb"
     arm64: "17ad22431d6664d5a87fc238d8bb123ddec5f85a993f1e2dec976c3b1ac1a6a8"
 copilot_desktop_base_url: "https://github.com/github/app/releases/download"
+
+# ----- openchamber (desktop app for the OpenCode coding agent, which it bundles) -----
+# A GUI app: select it on desktop hosts only.
+# https://github.com/openchamber/openchamber/releases  (version -> arch -> sha256 of OpenChamber-<version>-linux-<arch>.deb)
+openchamber_default_version: "2.10.1"
+openchamber_versions:
+  "2.10.1":
+    amd64: "3d95778110e8dd8ffc50dc41786b3aa4d4d005a79d7e9886cee3f91038742ca5"
+    arm64: "0ad7afa06bf99a341631e03ede118525facadb0c062668d1807ee93a3883284b"
+openchamber_base_url: "https://github.com/openchamber/openchamber/releases/download"
 
 # ----- mcp-inspector (MCP Inspector) -----
 # https://www.npmjs.com/package/@modelcontextprotocol/inspector  (npm only, no checksum:

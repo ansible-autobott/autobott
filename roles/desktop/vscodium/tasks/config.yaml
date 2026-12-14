@@ -1,0 +1,90 @@
+---
+# ============================================================================================================
+# VSCodium settings, keyboard shortcuts and snippets of the desktop user. A running VSCodium
+# picks up most changes at once; the window.* style settings need a full restart of it.
+# ============================================================================================================
+- name: Ensure the VSCodium config dirs exist
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0700"
+    owner: "{{ linux_desktop_config.user }}"
+    group: "{{ linux_desktop_user_main_group }}"
+  loop:
+    - "{{ vscodium_home }}/.config/VSCodium"
+    - "{{ vscodium_user_dir }}"
+    - "{{ vscodium_user_dir }}/snippets"
+
+# ============================== settings: merged into the user's file ============================== #
+- name: Check for existing VSCodium settings
+  ansible.builtin.stat:
+    path: "{{ vscodium_user_dir }}/settings.json"
+  register: vscodium_settings_stat
+
+- name: Read the existing VSCodium settings
+  ansible.builtin.slurp:
+    src: "{{ vscodium_user_dir }}/settings.json"
+  register: vscodium_settings_file
+  when: vscodium_settings_stat.stat.exists
+
+# VSCodium accepts comments and trailing commas in this file, plain JSON does not. Stop
+# there: writing the file anyway would lose the user's settings.
+- name: Parse the existing VSCodium settings
+  block:
+    - name: Parse settings.json
+      ansible.builtin.set_fact:
+        vscodium_settings_current: "{{ (vscodium_settings_file.content | default('') | b64decode | trim | default('{}', true)) | from_json }}"
+
+    - name: Check that settings.json holds an object
+      ansible.builtin.assert:
+        that:
+          - vscodium_settings_current is mapping
+        quiet: true
+  rescue:
+    - name: Stop on settings.json that cannot be merged
+      ansible.builtin.fail:
+        msg: >-
+          {{ vscodium_user_dir }}/settings.json is not plain JSON, so it was left untouched.
+          Remove the comments and trailing commas from it, then run the role again.
+
+- name: Merge the VSCodium settings
+  ansible.builtin.set_fact:
+    vscodium_settings_merged: "{{ vscodium_settings_current | combine(vscodium_settings_managed, recursive=true) }}"
+  vars:
+    vscodium_settings_managed: "{{ vscodium_config.settings | dict2items | rejectattr('value', 'none') | items2dict }}"
+
+# only on a real difference, so a run never just reformats the user's file
+- name: Write the VSCodium settings
+  ansible.builtin.copy:
+    content: "{{ vscodium_settings_merged | to_nice_json(indent=4, sort_keys=false, ensure_ascii=false) }}\n"
+    dest: "{{ vscodium_user_dir }}/settings.json"
+    owner: "{{ linux_desktop_config.user }}"
+    group: "{{ linux_desktop_user_main_group }}"
+    mode: "0600"
+  when: vscodium_settings_merged != vscodium_settings_current
+
+# ============================== shortcuts and snippets: owned by the role ============================== #
+- name: Write the VSCodium keyboard shortcuts
+  ansible.builtin.copy:
+    content: |
+      // Managed by autobott (vscodium.keybindings): changes made here are replaced on the next run.
+      {{ vscodium_config.keybindings | to_nice_json(indent=4, sort_keys=false, ensure_ascii=false) }}
+    dest: "{{ vscodium_user_dir }}/keybindings.json"
+    owner: "{{ linux_desktop_config.user }}"
+    group: "{{ linux_desktop_user_main_group }}"
+    mode: "0600"
+    backup: true
+  when: vscodium_config.keybindings | length > 0
+
+- name: Write the VSCodium snippets
+  ansible.builtin.copy:
+    content: |
+      // Managed by autobott (vscodium.snippets): changes made here are replaced on the next run.
+      {{ item.value | to_nice_json(indent=4, sort_keys=false, ensure_ascii=false) }}
+    dest: "{{ vscodium_user_dir }}/snippets/{{ item.key | basename }}"
+    owner: "{{ linux_desktop_config.user }}"
+    group: "{{ linux_desktop_user_main_group }}"
+    mode: "0600"
+  loop: "{{ vscodium_config.snippets | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"

@@ -1,0 +1,180 @@
+---
+# ============================================================================================================
+# VSCodium Role Defaults
+# https://vscodium.com — the open source build of VS Code
+#
+# Installs VSCodium system-wide and configures it for the desktop user (linux_desktop.user).
+# ============================================================================================================
+
+# Main role control variable
+run_role_vscodium: false
+
+# User override variable - will be combined with defaults
+vscodium: {}
+# Default VSCodium configuration structure
+vscodium_defaults:
+  # must be listed in vscodium_versions below
+  version: "1.143.17232"
+
+  # ============================================================================================================
+  # Extensions, from Open VSX (https://open-vsx.org) or GitHub releases
+  # ============================================================================================================
+  # Only the IntelliJ look and Dev Tools by default; select others in the inventory, they are added to
+  # this list.
+  # <publisher>.<name> -> version; both must be listed in vscodium_extension_versions below.
+  #  - install one from the catalog: give its version
+  #  - uninstall one: set it to false. VSCodium refuses to uninstall an extension that another
+  #    installed one needs: set that other one to false as well
+  # Extensions that are not listed (installed by hand, or an entry that was deleted) are left alone.
+  # Dependencies are not resolved: list them too, before the extension that needs them, as in this
+  # example for redhat.ansible (extensions are removed in reverse order).
+  extensions:
+    # the IntelliJ look: colors, file and folder icons, interface icons (selected in the settings below)
+    anan.jetbrains-darcula-theme: "1.3.6"
+    fogio.jetbrains-file-icon-theme: "1.11.0"
+    fogio.jetbrains-product-icon-theme: "1.2.1"
+    # own extension: JSON and JWT tools behind a button in the left bar
+    ansible-autobott.vsc-dev-tools: "0.1.0"
+  #  golang.go: "0.58.0"
+  #  redhat.vscode-yaml: "2.0.0"
+  #  ms-python.python: "2026.14.0"
+  #  ms-python.vscode-python-envs: "1.46.0"
+  #  redhat.ansible: "26.11.1"
+
+  # ============================================================================================================
+  # Settings (~/.config/VSCodium/User/settings.json)
+  # ============================================================================================================
+  # Merged over the user's file: the keys listed here are enforced on every run, all other keys
+  # in the file are kept. Set a key to null to stop managing it (its current value stays).
+  settings:
+    # this role pins the versions of VSCodium and of the extensions
+    update.mode: "none"
+    extensions.autoUpdate: "off"
+    extensions.autoCheckUpdates: false
+    telemetry.telemetryLevel: "off"
+    redhat.telemetry.enabled: false # used by the redhat.* extensions
+    # --- window; changes need a full restart of VSCodium ---
+    # title bar and window frame drawn by the desktop (KDE)
+    window.titleBarStyle: "native"
+    # hide VSCodium's own bar (search box, layout buttons), which otherwise stays below the native one
+    window.customTitleBarVisibility: "never"
+    # menu bar as one button in the left bar. "compact" needs the "custom" menus, and these need "compact":
+    # any other menu bar would be in the hidden bar
+    window.menuStyle: "custom"
+    window.menuBarVisibility: "compact"
+    # --- IntelliJ look ---
+    # color theme, by the name shown in the theme picker; from anan.jetbrains-darcula-theme
+    workbench.colorTheme: "JetBrains Darcula Theme"
+    # corrections for that theme only, to match IntelliJ's "Islands Darcula"
+    workbench.colorCustomizations:
+      "[JetBrains Darcula Theme]":
+        sideBar.background: "#2b2b2b"
+        sideBarSectionHeader.background: "#2b2b2b"
+    editor.tokenColorCustomizations:
+      "[JetBrains Darcula Theme]":
+        textMateRules:
+          - scope: "entity.name.tag.yaml" # keys
+            settings:
+              foreground: "#cc7832"
+          - scope: "string.unquoted.plain.out.yaml" # values without quotes
+            settings:
+              foreground: "#a9b7c6"
+          - scope: ["comment.line.number-sign.yaml", "punctuation.definition.comment.yaml"]
+            settings:
+              foreground: "#629755"
+              fontStyle: "italic"
+    # from fogio.jetbrains-file-icon-theme; "auto" follows a light or dark color theme. To use another one
+    # set its id here, built in: vs-seti (VSCodium's default, no folder icons) or vs-minimal
+    workbench.iconTheme: "jetbrains-file-icon-theme-auto"
+    # from fogio.jetbrains-product-icon-theme; "Default" is VSCodium's own
+    workbench.productIconTheme: "jetbrains-product-icon-theme"
+    # the role installs this font
+    editor.fontFamily: "'JetBrains Mono', monospace"
+
+  # ============================================================================================================
+  # Keyboard shortcuts (~/.config/VSCodium/User/keybindings.json)
+  # ============================================================================================================
+  # When this list is not empty the role owns the whole file: shortcuts added in the IDE are
+  # replaced on the next run (the previous file is kept as a backup next to it).
+  keybindings: []
+  #  - key: "ctrl+alt+l"
+  #    command: "editor.action.formatDocument"
+  #    when: "editorTextFocus"
+
+  # ============================================================================================================
+  # Snippets (~/.config/VSCodium/User/snippets/)
+  # ============================================================================================================
+  # File name -> content. The role owns each file listed here, other snippet files are left alone.
+  # Use <language>.json for one language, or <name>.code-snippets for several.
+  snippets: {}
+  #  go.json:
+  #    "Return error":
+  #      prefix: "iferr"
+  #      body: ["if err != nil {", "\treturn err", "}"]
+
+# ============================================================================================================
+# Version catalogs
+# ============================================================================================================
+# https://github.com/VSCodium/vscodium/releases  (version -> arch -> sha256 of codium_<version>_<arch>.deb)
+# The .deb does not update itself; bump the version here instead.
+vscodium_versions:
+  "1.143.17232":
+    amd64: "988330df203f4d2dbfb9ee0052a0356a27af7c0a2a7ff606424c531ae4a7b538"
+    arm64: "7b0c60ea1592287d44669a63ac09092790f05bbd119e3bccc3f94d7722dcef79"
+
+# https://open-vsx.org  (<publisher>.<name> -> version -> sha256 of the .vsix)
+# The sha256 is either a string (the "universal" build, one file for every host) or a mapping
+# arch -> sha256 (the linux-x64 / linux-arm64 builds). Use the mapping for an extension that has those
+# builds: its universal one can lack native programs.
+# Hash: https://open-vsx.org/api/<publisher>/<name>/<version>/file/<publisher>.<name>-<version>.sha256
+# An extension that is in vscodium_extension_github_repos below comes from GitHub instead.
+vscodium_extension_versions:
+  # IntelliJ's Darcula colors
+  anan.jetbrains-darcula-theme:
+    "1.3.6": "d0442ccd24bdecc3028215f7be3e5cfc505a87b714f0f0cdc89974678a629149"
+  # IntelliJ-like file and folder icons
+  fogio.jetbrains-file-icon-theme:
+    "1.11.0": "720ee20c269e79eccec8dfaaefccd52f19d298772421498e1a84025b17d7022f"
+  # IntelliJ-like interface icons (search, git, arrows, ...)
+  fogio.jetbrains-product-icon-theme:
+    "1.2.1": "9fa333b3b9a3aa06a820fee8fe6eff9a80df50f0ce36a4390ed42e73a11494b1"
+  # https://github.com/ansible-autobott/vsc-dev-tools/releases
+  ansible-autobott.vsc-dev-tools:
+    "0.1.0": "5d6af4f540ae9a702e638936e65482999892bc1d39d1b685773a84748d0e4090"
+  golang.go:
+    "0.58.0": "bc638d118041fe91c2b437c7bc478adac9e1b9525490ab39770f4bf10f58a78d"
+  # IntelliJ IDEA shortcuts
+  k--kato.intellij-idea-keybindings:
+    "1.7.8": "b5d779545eb4f755c4ebdf6f362fbe5120441fd5298627f14235165fea1c6cc1"
+  # the universal builds of both ms-python extensions lack pet, which finds the Python environments (venvs)
+  ms-python.python:
+    "2026.14.0":
+      amd64: "c9ea6c59f87384b8a099b5b775e4447855bff6c9cb17d3f58c67e9d3034c6b20"
+      arm64: "f93bc60ed560702cbb68aa40ed8168179bf64018cdaaaeacae79ddd829eedcf3"
+  ms-python.vscode-python-envs:
+    "1.46.0":
+      amd64: "0f190f6bdad79ea27b108a8d93778d9b201b509f18a57695ba31b74aec74ce09"
+      arm64: "ff2b699529ba8a2b2dbcfb0c54197c4e777a99b78687595f039480085259cddd"
+  # needs redhat.vscode-yaml, ms-python.python and ms-python.vscode-python-envs
+  redhat.ansible:
+    "26.11.1": "e935fccd5bfda95d6ec54f08931c9f96531900c1404fae9666f5f03c01183e6e"
+  redhat.vscode-yaml:
+    "2.0.0": "4bba62ccda962b720dcb0829e85cf4109c94e86653dcd39fd7500c3687ad8c60"
+
+# Extensions that are not on Open VSX (<publisher>.<name> -> GitHub repository). The release v<version>
+# must have the file <name>-<version>.vsix, one for every host: the sha256 above is a string.
+vscodium_extension_github_repos:
+  ansible-autobott.vsc-dev-tools: "ansible-autobott/vsc-dev-tools"
+
+vscodium_arch_names:
+  x86_64: amd64
+  aarch64: arm64
+
+# Open VSX names the Linux builds of an extension the Node way (Debian arch -> platform)
+vscodium_platforms:
+  amd64: linux-x64
+  arm64: linux-arm64
+
+vscodium_base_url: "https://github.com/VSCodium/vscodium/releases/download"
+vscodium_extensions_base_url: "https://open-vsx.org/api"
+vscodium_extensions_github_base_url: "https://github.com"

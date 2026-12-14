@@ -37,3 +37,25 @@ gui_apps_config:
   jellium-desktop:
   pcsx2:
   prusa-slicer:
+
+# VSCodium
+run_role_vscodium: true
+vscodium:
+  extensions:
+    golang.go: "0.58.0"
+    redhat.vscode-yaml: "2.0.0"
+    ms-python.python: "2026.14.0"
+    ms-python.vscode-python-envs: "1.46.0"
+    redhat.ansible: "26.11.1" # needs the three above
+    k--kato.intellij-idea-keybindings: "1.7.8" # IntelliJ shortcuts
+  settings:
+    editor.rulers: [120]
+  keybindings:
+    - key: "ctrl+alt+l"
+      command: "editor.action.formatDocument"
+      when: "editorTextFocus"
+  snippets:
+    go.json:
+      "Return error":
+        prefix: "iferr"
+        body: ["if err != nil {", "\treturn err", "}"]

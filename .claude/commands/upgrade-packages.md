@@ -165,6 +165,7 @@ alternative is the `amd64` build, the second the `arm64` one).
 | desktop/dev-ai | `claude_code_default_version` | `claude_code_versions` | sha256 | `curl -s <claude_code_base_url>/stable` | as-is (no `v`) | binary: `<claude_code_base_url>/V/linux-{x64,arm64}/claude` — hashes from the manifest: `curl -s <claude_code_base_url>/V/manifest.json \| jq -r '.platforms["linux-x64"].checksum, .platforms["linux-arm64"].checksum'` (no download needed). Use the `stable` channel, not `latest`. |
 | desktop/dev-ai | `copilot_cli_default_version` | `copilot_cli_versions` | sha256 | `gh api repos/github/copilot-cli/releases/latest --jq .tag_name` | strip `v` | `https://github.com/github/copilot-cli/releases/download/vV/copilot-linux-{x64,arm64}.tar.gz` (sidecar: `SHA256SUMS.txt`) |
 | desktop/dev-ai | `copilot_desktop_default_version` | `copilot_desktop_versions` | sha256 | `gh api repos/github/app/releases/latest --jq .tag_name` | strip `v` | `https://github.com/github/app/releases/download/vV/GitHub-Copilot-linux-{x64,arm64}.deb` — ~450 MB each; hashes from the release API: `gh api repos/github/app/releases/tags/vV --jq '.assets[] \| select(.name \| test("linux-.*deb$")) \| .name + " " + .digest'` (no download needed) |
+| desktop/dev-ai | `openchamber_default_version` | `openchamber_versions` | sha256 | `gh api repos/openchamber/openchamber/releases/latest --jq .tag_name` | strip `v` | `https://github.com/openchamber/openchamber/releases/download/vV/OpenChamber-V-linux-{amd64,arm64}.deb` — ~160 MB each; hashes from the release API: `gh api repos/openchamber/openchamber/releases/tags/vV --jq '.assets[] \| select(.name \| endswith(".deb")) \| .name + " " + .digest'` (no download needed) |
 | desktop/dev-generic | `vault_default_version` | `vault_versions` | sha256 | `curl -s https://api.releases.hashicorp.com/v1/releases/vault/latest \| jq -r .version` | as-is (no `v`) | `https://releases.hashicorp.com/vault/V/vault_V_linux_{amd64,arm64}.zip` |
 | desktop/dev-generic | `databricks_cli_default_version` | `databricks_cli_versions` | sha256 | `gh api repos/databricks/cli/releases/latest --jq .tag_name` | strip `v` | `https://github.com/databricks/cli/releases/download/vV/databricks_cli_V_linux_{amd64,arm64}.zip` (sidecar: `databricks_cli_V_SHA256SUMS`) |
 | desktop/dev-go | `goreleaser_default_version` | `goreleaser_versions` | sha256 | `gh api repos/goreleaser/goreleaser/releases/latest --jq .tag_name` | strip `v` | `https://github.com/goreleaser/goreleaser/releases/download/vV/goreleaser_V_{amd64,arm64}.deb` |
@@ -176,6 +177,7 @@ alternative is the `amd64` build, the second the `arm64` one).
 | desktop/dev-k8s | `kubelogin_default_version` | `kubelogin_versions` | sha256 | **held on the v0.1 line** — latest stable v0.1.x only: `gh release list -R Azure/kubelogin --exclude-pre-releases --limit 200 --json tagName -q '[.[].tagName \| select(startswith("v0.1."))] \| first'` (never move to v0.2+ unless the user asks) | as-is (**with** `v`) | `https://github.com/Azure/kubelogin/releases/download/V/kubelogin-linux-{amd64,arm64}.zip` |
 | desktop/dev-k8s | `k9s_default_version` | `k9s_versions` | sha256 | `gh api repos/derailed/k9s/releases/latest --jq .tag_name` | as-is (**with** `v`) | `https://github.com/derailed/k9s/releases/download/V/k9s_Linux_{amd64,arm64}.tar.gz` |
 | desktop/dev-node | `nvm_default_version` | `nvm_versions` | sha256 | `gh api repos/nvm-sh/nvm/releases/latest --jq .tag_name` | strip `v` | `https://raw.githubusercontent.com/nvm-sh/nvm/vV/install.sh` |
+| desktop/vscodium | `vscodium_defaults.version` | `vscodium_versions` | sha256 | `gh api repos/VSCodium/vscodium/releases/latest --jq .tag_name` | as-is (no `v`) | `https://github.com/VSCodium/vscodium/releases/download/V/codium_V_{amd64,arm64}.deb` — hashes from the release API: `gh api repos/VSCodium/vscodium/releases/tags/V --jq '.assets[] \| select(.name \| endswith(".deb")) \| .name + " " + .digest'` (no download needed). Also bump its extensions, see below. |
 
 Special cases inside the dev-* roles:
 
@@ -193,6 +195,21 @@ Special cases inside the dev-* roles:
   new **major** version (e.g. 1.x → 2.x). Confirm it's GA first —
   `curl -s https://api.releases.hashicorp.com/v1/releases/vault/<V> | jq .is_prerelease`
   must be `false` — and **flag any major jump** in the summary as needing review.
+- **vscodium extensions (desktop/vscodium).** Every extension in
+  `vscodium_extension_versions` (`<publisher>.<name>` → version → sha256) is in scope: append the new
+  version there. Then bump it in `vscodium_defaults.extensions` (the default extensions and the commented
+  example) and in the test inventory (`inventory/host_vars/*/desktop.yaml`).
+  Newest **stable** version — the plain `/api/<publisher>/<name>` endpoint can return a pre-release:
+  `curl -s 'https://open-vsx.org/api/-/query?extensionId=<publisher>.<name>&includeAllVersions=true&size=100' | jq -r '[.extensions[] | select((.preRelease | not) and .targetPlatform == "universal")] | max_by(.timestamp) | .version, .engines.vscode, (.dependencies[] | .namespace + "." + .extension)'`.
+  Its `engines.vscode` must accept the pinned VSCodium version, and every dependency it prints must be
+  in the catalog too. Hash:
+  `curl -sL https://open-vsx.org/api/<publisher>/<name>/V/file/<publisher>.<name>-V.sha256`.
+  A `sha256` that is a mapping (`amd64` / `arm64`) pins the native builds; keep it a mapping, hashes:
+  `curl -sL https://open-vsx.org/api/<publisher>/<name>/<P>/V/file/<publisher>.<name>-V@<P>.sha256`
+  with `<P>` = `linux-x64` / `linux-arm64`. If an extension with a plain `sha256` gains a `linux-x64`
+  build, change its entry to a mapping.
+  An extension in `vscodium_extension_github_repos` is not on Open VSX. Version (strip `v`) and hash:
+  `gh api repos/<owner>/<repo>/releases/latest --jq '.tag_name, (.assets[] | .name + " " + .digest)'`.
 - **kubectl/kubelogin/k9s** store the tag **with** its leading `v` (the URL template uses
   `{{ version }}` directly, not `v{{ version }}`).
 

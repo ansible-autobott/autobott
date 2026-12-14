@@ -79,7 +79,7 @@ the version file must already reflect the intended release by the time the PR is
 1. **All hosts** — base, base-services, security foundation
 2. **linux_servers** — web-base, monitoring, servarr, webservices
 3. **k8s_clusters** — crowdsec, firewall, k3s
-4. **linux_desktop** — KDE, gui-apps
+4. **linux_desktop** — KDE, gui-apps, vscodium
 5. **All hosts (tools)** — cli-apps, dev-* toolchains
 6. **post-setup** — finalization, version write
 
@@ -98,7 +98,7 @@ roles/
   monitoring/    # prometheus, alertmanager, node_exporter, grafana, monit
   webservices/   # homepage, docmost, mediawiki, immich, mealie, etnafinance, radicale, fe26, phpmyadmin, aether, dashi
   servarr/       # jellyfin, kavita, transmission, sonarr, radarr, prowlarr, lidarr, whisparr, romm, stash, xbvr
-  desktop/       # linux-desktop, linux-kde, vbox-guest, gui-apps
+  desktop/       # linux-desktop, linux-kde, vbox-guest, gui-apps, vscodium
   tools/         # cli-apps, dev-node, dev-go, dev-java, dev-k8s, dev-ai, dev-generic
   games/         # minecraft
   k8s/           # k3s
@@ -117,9 +117,10 @@ roles/
 > - **`tools/dev-java`** — jenv + maven (via `dev_java_config`)
 > - **`tools/dev-k8s`** — kubectl + k9s (via `dev_k8s_config`)
 > - **`tools/dev-ai`** — AI coding agents: herdr, claude-code, pi,
->   copilot-cli, copilot-desktop, mcp-inspector (via `dev_ai_config`). Install-only: pinned, checksummed,
+>   copilot-cli, copilot-desktop, openchamber, mcp-inspector (via `dev_ai_config`). Install-only: pinned, checksummed,
 >   root-owned binaries (self-updaters can't replace them); no auth or config.
 >   copilot-desktop is a GUI app, installed from GitHub's .deb (dpkg package `github`).
+>   openchamber is a GUI app too (.deb, bundles OpenCode); it only offers updates, the role's version wins.
 >   Exception: pi is installed per user by pi's own installer, on the Node from
 >   `dev-node` (requires `node` in `dev_node_config`), and updates itself (`pi update`).
 >   mcp-inspector is a pinned per-user npm install in its own prefix (outside `~/.nvm`, like pi),

@@ -129,6 +129,8 @@
 
     # GUI desktop apps (selection via gui_apps_config)
     - desktop/gui-apps
+    # VSCodium: package, extensions, settings, shortcuts, snippets
+    - desktop/vscodium
 
 #============================================================================================================
 # Tools — CLI utilities and developer toolchains, any host (opt-in via <role>_config)

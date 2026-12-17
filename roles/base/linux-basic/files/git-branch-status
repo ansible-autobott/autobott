@@ -67,23 +67,45 @@ done
 
 # Squash-merge detection: a branch whose commits are on no remote may still have
 # landed as a single squash commit (and had its remote branch deleted). Walk the
-# branch from the tip; the first commit whose cumulative diff since the merge base
-# matches the patch-id of a commit on a default branch is where it was squash-merged.
+# branch's unpushed commits from the tip; the first one whose cumulative diff since
+# the merge base matches the patch-id of a commit on a default branch is where it was
+# squash-merged. (Only unpushed commits can matter: a match on a pushed commit never
+# lowers the unpushed count.)
+# Patches are expensive when the merge base is far back, so match on the set of
+# touched files first (cheap, no content diff) and compute patch-ids only for the
+# default-branch commits that touch exactly the same files.
 # Sets squash_commit / squash_into.
+declare -A main_pid=()   # patch-id cache per default-branch commit
 find_squash() {
   squash_commit=""; squash_into=""
-  local d mb ids c pid
+  local d mb c h key pid cands
+  local -A by_files
   for d in "${default_branches[@]}"; do
     mb=$(git merge-base "$1" "$d" 2>/dev/null) || continue
     [[ "$mb" == "$(git rev-parse "$d")" ]] && continue   # nothing landed since branching
-    ids=$(git log -p --no-merges -n 500 "$mb..$d" | git patch-id --stable | cut -d' ' -f1)
-    [[ -z "$ids" ]] && continue
+    # Default-branch commits since the merge base, keyed by their touched-file set.
+    by_files=()
+    while IFS=$'\t' read -r h key; do
+      [[ -n "$key" ]] && by_files[$key]+="$h "
+    done < <(git log --no-merges --no-renames -n 500 --name-only --format=$'\x1e%H' "$mb..$d" \
+      | awk -v RS=$'\x1e' -F'\n' -v sep="$sep" \
+          'NF { k = ""; for (i = 2; i <= NF; i++) if ($i != "") k = k (k == "" ? "" : sep) $i; print $1 "\t" k }')
+    (( ${#by_files[@]} )) || continue
     while read -r c; do
+      key=$(git diff --no-renames --name-only "$mb" "$c" | paste -sd "$sep")
+      [[ -n "$key" ]] || continue
+      cands=${by_files[$key]:-}
+      [[ -n "$cands" ]] || continue
       pid=$(git diff "$mb" "$c" | git patch-id --stable | cut -d' ' -f1)
-      if [[ -n "$pid" ]] && grep -qxF "$pid" <<<"$ids"; then
-        squash_commit=$c; squash_into=$d; return
-      fi
-    done < <(git rev-list -n 30 "$mb..$1")
+      [[ -n "$pid" ]] || continue
+      for h in $cands; do
+        [[ -n "${main_pid[$h]+x}" ]] \
+          || main_pid[$h]=$(git show --format= "$h" | git patch-id --stable | cut -d' ' -f1)
+        if [[ "${main_pid[$h]}" == "$pid" ]]; then
+          squash_commit=$c; squash_into=$d; return
+        fi
+      done
+    done < <(git rev-list -n 30 "$1" --not --remotes)
   done
 }
 
@@ -105,7 +127,7 @@ while IFS="$sep" read -r head name sha wtpath; do
   status=()
   if [[ -n "$wtpath" ]]; then
     n=$(git -C "$wtpath" status --porcelain 2>/dev/null | wc -l)
-    (( n > 0 )) && status+=("$YELLOW✎ $n$R")
+    (( n > 0 )) && status+=("$RED✎ $n$R")
   fi
 
   # Unpushed = commits on no remote branch, counted only from the last pushed commit:

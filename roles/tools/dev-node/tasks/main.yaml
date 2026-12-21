@@ -6,8 +6,10 @@
   when:
     - run_role_dev_node | bool
   tags:
-    - role_dev_node
+    - dev-node
+    - dev_node
     - tools-all
+    - tools_all
   block:
     # A selection whose entries are all commented out parses as null: treat it
     # as "nothing selected" instead of rejecting it below.
@@ -31,7 +33,7 @@
           Available: {{ dev_node_available | join(', ') }}
 
     # --- app catalog (one import_tasks per app; selection via dev_node_config) ---
-    # The whole role is driven by a single tag (role_dev_node, on the block above);
+    # The whole role is driven by a single tag (dev-node, on the block above);
     # there are no per-app tags. Running the role tag runs every selected app's
     # (idempotent) tasks.
     #

@@ -5,7 +5,9 @@
 - name: Linux apt
   tags:
     - "linux-apt"
+    - "linux_apt"
     - "linux-upgrade"
+    - "linux_upgrade"
   when:
     - run_role_linux_apt is defined
     - run_role_linux_apt | bool

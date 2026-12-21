@@ -6,6 +6,7 @@
   tags:
     - always # <- ensures it runs no matter what
     - linux-desktop-all
+    - linux_desktop_all
   block:
     - name: Set merged Linux-desktop configuration
       ansible.builtin.set_fact:
@@ -42,8 +43,8 @@
 
 - name: Main Linux-desktop block
   tags:
-    - linux_desktop
     - linux-desktop
+    - linux_desktop
   when:
     - run_role_linux_desktop | bool
   block:

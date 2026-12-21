@@ -38,7 +38,7 @@
 
 - name: Fail when nvm is missing for a user
   ansible.builtin.fail:
-    msg: "mcp-inspector needs Node from dev-node, but {{ item.item.home }}/.nvm is missing: run the role_dev_node tag first."
+    msg: "mcp-inspector needs Node from dev-node, but {{ item.item.home }}/.nvm is missing: run the dev-node tag first."
   when: not item.stat.exists
   loop: "{{ mcp_inspector_nvm.results }}"
   loop_control:

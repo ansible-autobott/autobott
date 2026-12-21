@@ -10,7 +10,7 @@ run_role_etnafiance: false
 etnafiance: {}
 # Default configuration structure
 etnafiance_defaults:
-  version: 0.10.3
+  version: 0.11.1
   # User and group configuration
   user:
     name: etnafiance
@@ -33,10 +33,21 @@ etnafiance_defaults:
     bind_ip: 127.0.0.1
     port: 8085
     loglevel: info
-    cookiesHashKey: "He4wazahwo6o...." # MUST BE EXACTLY 64 chars
-    cookiesBlockKey: "He4wazahwo6o...." #  MUST BE EXACTLY 32 chars
     apiKeys:
       massive: []
+
+  # Authentication (etna-finance >= 0.11)
+  #   none:  no login; everyone who reaches bind_ip can read and change all data.
+  #          A wildcard bind_ip (0.0.0.0 / ::) is refused by etna under this method.
+  #   proxy: the user name comes from a header set by a reverse proxy (e.g. caddy +
+  #          authelia forward_auth, which sets Remote-User). The proxy must strip
+  #          that header from client requests; only trusted_proxies may set it.
+  auth:
+    method: none
+    user_header: "Remote-User"
+    trusted_proxies:
+      - "127.0.0.1"
+      - "::1"
 
 # Supported etnafiance versions and checksums
 etnafiance_checksums:
@@ -47,3 +58,4 @@ etnafiance_checksums:
   "0.10.1": "c5c5169bef13b4e9088a142c56257faee4e5d00a198d28a5c06b3a087626df25"
   "0.10.2": "973c15d8da4c5467bccfa262137348d70e076e137eab87bc5959f998d6c51dbd"
   "0.10.3": "2941a6e3a88485032446c95a4cff3548f2221d3ddf9536099bbed6d19bc67b8a"
+  "0.11.1": "99513d4735b5f44ceaacc6fb91fc9e1de633ffb763c50894d36c6eb932eed1c3"

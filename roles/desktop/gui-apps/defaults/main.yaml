@@ -63,8 +63,11 @@ google_chrome_defaults:
 # https://github.com/andresbott/jellium-desktop/releases
 # The release .deb is per Debian/Ubuntu release, so the checksum catalog is
 # nested: version -> { <distribution_release>: sha256 }.
-jellium_desktop_default_version: "0.1.0"
+jellium_desktop_default_version: "0.1.1"
 jellium_desktop_versions:
+  "0.1.1":
+    trixie: "864e1492d6a2c53beee035ac2bfcdfe1144399b397a29e38efbb84e5591c43cf"
+    resolute: "0957104b2e04dbad0c1915d553967614a98fe023f06d89110dded3cecec69472"
   "0.1.0":
     trixie: "27d424dab1110a879d5cb1133c816c0689c1d187ddf96083d4a57d9f4fc690ef"
     resolute: "1d7c369a7863b4a9b61eef84309801f4104984ed0af470911bc18b811f727af1"
@@ -90,5 +93,7 @@ pcsx2_versions:
 
 # ----- virtualbox -----
 virtualbox_defaults:
-  # virtualbox apt package to install
-  package: "virtualbox-7.1"
+  # virtualbox apt package to install: the newest major in Oracle's repo for Debian stable
+  # (https://download.virtualbox.org/virtualbox/debian/dists/<release>/contrib/binary-amd64/Packages).
+  # Switching major (e.g. 7.1 -> 7.2) makes apt replace the old package; VMs are kept.
+  package: "virtualbox-7.2"

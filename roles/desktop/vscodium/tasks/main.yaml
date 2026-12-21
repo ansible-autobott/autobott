@@ -6,6 +6,7 @@
   tags:
     - vscodium
     - linux-desktop-all
+    - linux_desktop_all
   when:
     - run_role_vscodium | bool
   block:

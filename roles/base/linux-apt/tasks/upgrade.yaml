@@ -5,6 +5,7 @@
 - name: "Perform system upgrade"
   tags:
     - "linux-upgrade"
+    - "linux_upgrade"
     - "never"
   block:
     - name: "Update APT cache"

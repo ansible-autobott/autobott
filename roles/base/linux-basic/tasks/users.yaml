@@ -5,6 +5,7 @@
 - name: Configure users and groups
   tags:
     - "linux-basic"
+    - "linux_basic"
   block:
     # Group Management
     - name: Create system groups

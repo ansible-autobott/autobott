@@ -6,8 +6,10 @@
   when:
     - run_role_dev_java | bool
   tags:
-    - role_dev_java
+    - dev-java
+    - dev_java
     - tools-all
+    - tools_all
   block:
     # A selection whose entries are all commented out parses as null: treat it
     # as "nothing selected" instead of rejecting it below.
@@ -45,7 +47,7 @@
       when: (dev_java_config.java_versions | default([])) | length > 0
 
     # --- versioned tools (selection via dev_java_config) ---
-    # The whole role is driven by a single tag (role_dev_java, on the block above);
+    # The whole role is driven by a single tag (dev-java, on the block above);
     # there are no per-tool tags. Running the role tag runs every selected tool's
     # (idempotent) tasks.
     - name: Jenv

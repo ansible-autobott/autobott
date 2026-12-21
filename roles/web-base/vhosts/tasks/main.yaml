@@ -7,7 +7,9 @@
   tags:
     - vhosts
     - vhosts-redo
+    - vhosts_redo
     - vhosts-force
+    - vhosts_force
   when: run_role_vhosts | bool
   block:
     - name: Set merged vhosts configuration

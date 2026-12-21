@@ -6,8 +6,10 @@
   when:
     - run_role_dev_go | bool
   tags:
-    - role_dev_go
+    - dev-go
+    - dev_go
     - tools-all
+    - tools_all
   block:
     # A selection whose entries are all commented out parses as null: treat it
     # as "nothing selected" instead of rejecting it below.
@@ -37,7 +39,7 @@
         dev_go_arch: "{{ dev_go_arch_names[ansible_facts.architecture] | default(ansible_facts.architecture) }}"
 
     # --- app catalog (one import_tasks per tool; selection via dev_go_config) ---
-    # The whole role is driven by a single tag (role_dev_go, on the block above);
+    # The whole role is driven by a single tag (dev-go, on the block above);
     # there are no per-tool tags. Running the role tag runs every selected tool's
     # (idempotent) tasks.
     - name: Golang

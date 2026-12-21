@@ -5,6 +5,7 @@
 - name: Configure SSH security settings
   tags:
     - "linux-basic"
+    - "linux_basic"
   block:
     - name: Install dynamic SSH banner script
       ansible.builtin.template:

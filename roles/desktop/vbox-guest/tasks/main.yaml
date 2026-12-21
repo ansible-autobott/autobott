@@ -3,10 +3,10 @@
 # ============================================================================================================
 - name: Main vbox_guest block
   tags:
-    - role_vbox_guest
-    - vbox_guest
     - vbox-guest
+    - vbox_guest
     - linux-desktop-all
+    - linux_desktop_all
   when:
     - run_role_vbox_guest | bool
   block:

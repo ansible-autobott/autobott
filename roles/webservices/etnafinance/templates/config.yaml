@@ -85,41 +85,20 @@ Settings:
   # MaxAttachmentSizeMB: 10
 
 # -----------------------------------------------------------------------------
-# Auth — authentication and session management
+# Auth — authentication method (etna-finance >= 0.11)
 # -----------------------------------------------------------------------------
+# "none": no login, all users share the data; BindIp must be a specific IP
+#         (a wildcard 0.0.0.0 / :: is refused).
+# "proxy": the user name comes from a header set by a trusted reverse proxy.
 Auth:
-  # Set to true to require login. When false, all operations use DefaultUser.
-  Enabled: false
-
-  # Username used for all operations when auth is disabled.
-  DefaultUser: "default"
-
-  # --- The fields below only apply when Enabled: true ---
-
-  # Session encryption keys. Required when auth is enabled.
-  # HashKey must be exactly 64 characters; BlockKey must be exactly 32 characters.
-  # If left empty when auth is enabled, random keys are generated (sessions won't
-  # survive restarts).
-  # HashKey:  "your-64-character-secret-key-here............................"
-  # BlockKey: "your-32-character-secret-key...."
-
-  HashKey:      "{{ etnafiance_config.service.cookiesHashKey }}"
-  BlockKey:     "{{ etnafiance_config.service.cookiesBlockKey }}"
-
-  # User store configuration.
-  UserStore:
-    # Type: "static" (users defined below) or "file" (users loaded from a file).
-    Type: "static"
-
-    # Path to the users file (only used when Type: "file").
-    # Path: "/path/to/users.yaml"
-
-    # Static users (only used when Type: "static").
-    Users:
-      - Name: "demo"
-        Pw:   "demo"
-      - Name: "admin"
-        Pw:   "admin"
+  Method: "{{ etnafiance_config.auth.method }}"
+{% if etnafiance_config.auth.method == 'proxy' %}
+  ProxyHeader:
+    # The proxy must remove this header from client requests.
+    UserHeader: "{{ etnafiance_config.auth.user_header }}"
+    # Addresses (IPs or CIDRs) allowed to set the header.
+    TrustedProxies: {{ etnafiance_config.auth.trusted_proxies | to_json }}
+{% endif %}
 
 # -----------------------------------------------------------------------------
 # MarketDataImporters — external market data sources

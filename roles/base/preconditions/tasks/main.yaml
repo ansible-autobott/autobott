@@ -4,7 +4,6 @@
 # ============================================================================================================
 - name: Main preconditions block
   tags:
-    - role_preconditions
     - preconditions
     - always
   when:

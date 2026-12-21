@@ -5,6 +5,7 @@
 - name: "Perform distribution upgrade to {{ linux_apt_data.release }}"
   tags:
     - "linux-upgrade"
+    - "linux_upgrade"
     - "never"
   block:
     - name: "Load distribution-specific variables"

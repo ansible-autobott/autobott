@@ -6,8 +6,10 @@
   when:
     - run_role_cli_apps | bool
   tags:
-    - role_cli_apps
+    - cli-apps
+    - cli_apps
     - tools-all
+    - tools_all
   block:
     # A selection whose entries are all commented out parses as null: treat it
     # as "nothing selected" instead of rejecting it below.
@@ -31,7 +33,7 @@
           Available: {{ cli_apps_available | join(', ') }}
 
     # --- app catalog (one import_tasks per app; selection via cli_apps_config) ---
-    # The whole role is driven by a single tag (role_cli_apps, on the block above);
+    # The whole role is driven by a single tag (cli-apps, on the block above);
     # there are no per-app tags. Running the role tag runs every selected app's
     # (idempotent) tasks.
     - name: Yt-dlp

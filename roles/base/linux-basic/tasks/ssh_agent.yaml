@@ -13,6 +13,7 @@
 - name: Configure the system SSH agent
   tags:
     - "linux-basic"
+    - "linux_basic"
   vars:
     linux_basic_ssh_agent_lifetime: "{{ linux_basic.ssh.agent_lifetime | default('', true) | string }}"
   block:

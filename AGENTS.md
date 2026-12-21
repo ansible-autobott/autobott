@@ -71,6 +71,35 @@ Review whether the change should ship as a release. If it should, bump `autobott
 of the reviewed diff. Tagging later (`make tag`) triggers `.github/workflows/release.yml`, so
 the version file must already reflect the intended release by the time the PR is merged.
 
+## After Every Change: Say How to Apply It
+
+Every reply that reports a change to a role, a template, or inventory vars ends with the
+`make run` command(s) that apply it, ready to copy. Work them out; do not guess:
+
+- **Inventory:** use the real inventory when it is present — the sibling
+  `../autobott-inventory/inventory.yaml` on this machine — else write `INV=<inventory>`.
+- **Hosts:** find the hosts that actually run the changed role. Grep `run_role_<name>` in the
+  inventory's `host_vars/` and `group_vars/`, and check the role's default (`true` means every
+  host of the play's group in `autobott.yaml`, unless a host sets it to `false`). Join several
+  hosts with commas (`HOST=athena.lan,zeus.lan`). Omit `HOST` only when the change really
+  applies to every host.
+- **Tags:** the role's tag (its directory name, see Role Conventions). Add the tag of every other
+  role the change needs, joined with commas — e.g. a new web app also needs `vhosts` (Caddy
+  site) and `authelia` (access rule); a changed Authelia rule needs `authelia`. A role in the
+  inventory's own `roles/` (e.g. `ifmrip`) runs through the inventory's `playbook.yaml`, which
+  `make run` picks up automatically. Tags marked `never` (e.g. `linux-upgrade`) run only when
+  named.
+- **One command per distinct host/tag set.** If hosts need different tags, give one line each,
+  in the order they must run.
+- **Manual steps** the playbook does not do (delete an old directory, edit a secret with
+  `make edit-secrets`, a one-off migration) go after the command, as numbered steps.
+
+Example, for a bump of the private `ifmrip` role, which only `athena.lan` enables:
+
+```bash
+make run INV=../autobott-inventory/inventory.yaml HOST=athena.lan TAG=ifmrip
+```
+
 ## Architecture
 
 ### Playbook Structure
@@ -148,7 +177,7 @@ Some roles include an `About.md` file with detailed architecture decisions and t
 
 Key rules:
 - Every role has a boolean `run_role_<name>: true` in defaults — this is how per-host opt-out works
-- Tasks always use `block:` with `tags: [<rolename>]` and `when: run_role_<name>` — the tag is the plain role name (`TAG=docker`), only the variable carries the `run_role_` prefix
+- Tasks always use `block:` with `tags: [<rolename>]` and `when: run_role_<name>` — the tag is the role's directory name, kebab-case, with no `role_` prefix (`TAG=docker`, `TAG=gui-apps`); only the variable carries the `run_role_` prefix (snake_case). Every kebab-case tag is followed by its snake_case alias (`- gui-apps` then `- gui_apps`), so both spellings work. Group tags (`servarr`, `monitoring`, `tools-all`, `linux-desktop-all`) may be added next to it
 - Use `ansible.builtin.*` fully-qualified module names
 - Variables follow `<rolename>_<setting>` pattern (e.g. `wireguard_port`, `mariadb_root_pass`)
 - Sensitive defaults (passwords, keys) use empty string `""` — must be overridden in inventory

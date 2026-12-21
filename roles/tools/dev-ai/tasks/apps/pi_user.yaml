@@ -11,7 +11,7 @@
 
 - name: Fail when nvm is missing for {{ pi_user.username }}
   ansible.builtin.fail:
-    msg: "pi needs Node from dev-node, but {{ pi_user.home }}/.nvm is missing: run the role_dev_node tag first."
+    msg: "pi needs Node from dev-node, but {{ pi_user.home }}/.nvm is missing: run the dev-node tag first."
   when: not pi_nvm.stat.exists
 
 # The installer links pi into the first known user bin dir on PATH; ~/.local/bin is

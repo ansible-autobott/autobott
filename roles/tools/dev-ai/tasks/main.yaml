@@ -63,3 +63,6 @@
     - name: MCP Inspector
       ansible.builtin.import_tasks: apps/mcp-inspector.yaml
       when: "'mcp-inspector' in dev_ai_config"
+    - name: Playwright MCP
+      ansible.builtin.import_tasks: apps/playwright-mcp.yaml
+      when: "'playwright-mcp' in dev_ai_config"

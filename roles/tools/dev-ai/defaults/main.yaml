@@ -11,6 +11,8 @@ run_role_dev_ai: true
 # the tool's default version. pi takes no version: it is installed per user and
 # updates itself with `pi update`; it needs 'node' selected in dev_node_config.
 # mcp-inspector is a per-user npm package, so it also needs 'node' in dev_node_config.
+# playwright-mcp is a per-user npm package too: it needs 'node' in dev_node_config, and
+# 'google-chrome' in gui_apps_config for the browser it drives.
 # Example:
 #   dev_ai_config:
 #     herdr:
@@ -22,6 +24,8 @@ run_role_dev_ai: true
 #     openchamber:
 #     mcp-inspector:
 #       version: "2.16.0"
+#     playwright-mcp:
+#       version: "0.0.88"
 dev_ai_config: {}
 
 # Source of truth for validation — every key allowed in dev_ai_config.
@@ -33,6 +37,7 @@ dev_ai_available:
   - copilot-desktop
   - openchamber
   - mcp-inspector
+  - playwright-mcp
 
 # Host CPU architecture (ansible_facts.architecture) -> its Debian name, which keys the
 # per-architecture checksums in the catalogs below.
@@ -128,3 +133,10 @@ openchamber_base_url: "https://github.com/openchamber/openchamber/releases/downl
 mcp_inspector_default_version: "2.16.0"
 # Install prefix, relative to each user's home (outside ~/.nvm, so it survives Node switches)
 mcp_inspector_dir: ".local/share/mcp-inspector"
+
+# ----- playwright-mcp (Playwright MCP server) -----
+# https://www.npmjs.com/package/@playwright/mcp  (npm only, no checksum: npm verifies the
+# package integrity itself). Latest: `npm view @playwright/mcp version`
+playwright_mcp_default_version: "0.0.88"
+# Install prefix, relative to each user's home (outside ~/.nvm, so it survives Node switches)
+playwright_mcp_dir: ".local/share/playwright-mcp"

@@ -1,0 +1,99 @@
+---
+# ============================================================================================================
+# playwright-mcp — Playwright MCP, an MCP server that lets an agent drive a browser
+# https://github.com/microsoft/playwright-mcp
+#
+# Published only as an npm package (@playwright/mcp), so there is no standalone binary to
+# pin by checksum. It is installed per user, pinned to playwright_mcp_version, with the npm
+# of the Node that dev-node installed into that user's nvm, into ~/<playwright_mcp_dir>
+# (outside ~/.nvm, like mcp-inspector). A user whose installed version differs gets the
+# pinned one. The `playwright-mcp` command is linked into ~/.local/bin.
+#
+# Install-only: it is not added to the config of any agent. Its default browser is Google
+# Chrome (/opt/google/chrome), installed by gui-apps; the role installs no browser itself.
+#
+# Depends on dev-node ('node' in dev_node_config) and gui-apps ('google-chrome' in gui_apps_config).
+# ============================================================================================================
+- name: Check that dev-node installs Node for Playwright MCP
+  ansible.builtin.fail:
+    msg: "playwright-mcp needs Node from dev-node: add 'node' to dev_node_config."
+  when: "'node' not in (dev_node_config | default({}, true))"
+
+# The selection is checked, not the installed browser, so a run of only the dev-ai tag
+# does not fail on a host where gui-apps has not installed Chrome yet.
+- name: Check that gui-apps installs Google Chrome for Playwright MCP
+  ansible.builtin.fail:
+    msg: "playwright-mcp drives Google Chrome, which gui-apps installs: add 'google-chrome' to gui_apps_config."
+  when: "'google-chrome' not in (gui_apps_config | default({}, true))"
+
+- name: Resolve the selected Playwright MCP version
+  ansible.builtin.set_fact:
+    playwright_mcp_version: "{{ (dev_ai_config['playwright-mcp'] | default({}, true)).version | default(playwright_mcp_default_version, true) }}"
+
+- name: Resolve the users that get per-user tool setup # noqa: role-name[path]
+  ansible.builtin.import_role:
+    name: base/linux-basic
+    tasks_from: enabled_users
+    allow_duplicates: false
+
+- name: Check that dev-node set up nvm for each user
+  ansible.builtin.stat:
+    path: "{{ item.home }}/.nvm/nvm.sh"
+  register: playwright_mcp_nvm
+  loop: "{{ linux_basic_enabled_users }}"
+  loop_control:
+    label: "{{ item.username }}"
+
+- name: Fail when nvm is missing for a user
+  ansible.builtin.fail:
+    msg: "playwright-mcp needs Node from dev-node, but {{ item.item.home }}/.nvm is missing: run the dev-node tag first."
+  when: not item.stat.exists
+  loop: "{{ playwright_mcp_nvm.results }}"
+  loop_control:
+    label: "{{ item.item.username }}"
+
+# npm installs it into its own prefix (playwright_mcp_dir), so switching or adding Node
+# versions does not hide it. Skipped when the prefix already holds the pinned version.
+- name: Install Playwright MCP for each user
+  become: true
+  become_user: "{{ item.username }}"
+  ansible.builtin.shell: >-
+    source "$NVM_DIR/nvm.sh" && nvm use default >/dev/null &&
+    current=$(node -p "require('$DIR/node_modules/$PKG/package.json').version" 2>/dev/null || true) &&
+    if [ "$current" = "$VERSION" ]; then echo PRESENT;
+    else npm install --prefix "$DIR" --no-fund --no-audit "$PKG@$VERSION"; fi
+  environment:
+    HOME: "{{ item.home }}"
+    NVM_DIR: "{{ item.home }}/.nvm"
+    DIR: "{{ item.home }}/{{ playwright_mcp_dir }}"
+    PKG: "@playwright/mcp"
+    VERSION: "{{ playwright_mcp_version }}"
+  args:
+    executable: /bin/bash
+  loop: "{{ linux_basic_enabled_users }}"
+  loop_control:
+    label: "{{ item.username }}"
+  register: playwright_mcp_install
+  changed_when: "'PRESENT' not in playwright_mcp_install.stdout"
+
+- name: Make sure ~/.local/bin exists for each user
+  ansible.builtin.file:
+    path: "{{ item.home }}/.local/bin"
+    state: directory
+    owner: "{{ item.username }}"
+    group: "{{ item.group }}"
+    mode: "0755"
+  loop: "{{ linux_basic_enabled_users }}"
+  loop_control:
+    label: "{{ item.username }}"
+
+- name: Link the playwright-mcp command into ~/.local/bin
+  ansible.builtin.file:
+    src: "{{ item.home }}/{{ playwright_mcp_dir }}/node_modules/.bin/playwright-mcp"
+    dest: "{{ item.home }}/.local/bin/playwright-mcp"
+    state: link
+    owner: "{{ item.username }}"
+    group: "{{ item.group }}"
+  loop: "{{ linux_basic_enabled_users }}"
+  loop_control:
+    label: "{{ item.username }}"

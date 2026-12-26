@@ -80,6 +80,13 @@ Settings:
   # Enable financial simulator (portfolio simulator, real-estate simulator, etc.).
   FinancialSimulator: {{ etnafiance_config.settings.financialSimulator | default(false) | lower }}
 
+  # Enable tax simulator (etna-finance >= 0.11.2).
+  TaxSimulator: {{ etnafiance_config.settings.taxSimulator | default(false) | lower }}
+
+  # Enable paper trading: scenarios with hypothetical trades on past dates (etna-finance >= 0.11.4).
+  # Enabling it also enables InvestmentInstruments (required dependency).
+  PaperTrading: {{ etnafiance_config.settings.paperTrading | default(false) | lower }}
+
   # Maximum file upload size for transaction attachments, in MB.
   # 0 or omitted = default (10 MB).
   # MaxAttachmentSizeMB: 10

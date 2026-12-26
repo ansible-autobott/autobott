@@ -10,7 +10,7 @@ run_role_etnafiance: false
 etnafiance: {}
 # Default configuration structure
 etnafiance_defaults:
-  version: 0.11.1
+  version: 0.11.4
   # User and group configuration
   user:
     name: etnafiance
@@ -27,6 +27,10 @@ etnafiance_defaults:
     financialSimulator: true
     rsu: true
     investmentInstruments: true
+    # etna-finance >= 0.11.2
+    taxSimulator: false
+    # etna-finance >= 0.11.4; enabling it also enables investmentInstruments
+    paperTrading: false
 
   # Service configuration
   service:
@@ -59,3 +63,6 @@ etnafiance_checksums:
   "0.10.2": "973c15d8da4c5467bccfa262137348d70e076e137eab87bc5959f998d6c51dbd"
   "0.10.3": "2941a6e3a88485032446c95a4cff3548f2221d3ddf9536099bbed6d19bc67b8a"
   "0.11.1": "99513d4735b5f44ceaacc6fb91fc9e1de633ffb763c50894d36c6eb932eed1c3"
+  "0.11.2": "e4b9cd606dc5caf14f7bbd4070aaade743c145ae83e35c21d295192c348b21af"
+  "0.11.3": "5772a32bf49a8315083dcb9ec3540c91c1a44794b7e3ebc08bc236eddb5afa37"
+  "0.11.4": "1c210ab1ae7c21ebdaca3ab40ae63c9217dd85900a28968598adfc62b19d326f"

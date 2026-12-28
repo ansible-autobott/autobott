@@ -32,7 +32,8 @@ kde_packages:
   - yakuake
   # screenshots; the shortcuts are set up per user by add_kde_screenshots
   - kde-spectacle
-  - flameshot
+  # wl-paste / wl-copy: terminal apps (e.g. claude-code) need them to paste images on Wayland
+  - wl-clipboard
   - filelight
   - qimgv
 
@@ -46,6 +47,8 @@ kde_theme_packages:
 kde_packages_purge:
   - plasma-discover
   - gwenview
+  # Spectacle takes the screenshots
+  - flameshot
   # Superseded by plasma-pa. Both register the volume keys under the same
   # 'kmix' shortcuts, and KMix switches them off for both when it quits.
   - kmix

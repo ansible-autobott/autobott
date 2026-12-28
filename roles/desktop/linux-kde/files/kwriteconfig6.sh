@@ -78,6 +78,9 @@ kwriteconfig6 --file dolphinrc --group 'General' --key 'OpenNewTabAfterLastTab' 
 # Always show the full-width status bar (Dolphin >= 25.04 enum: Small | FullWidth | Disabled;
 # the default "Small" is a floating overlay that only appears on hover/selection).
 kwriteconfig6 --file dolphinrc --group 'General' --key 'ShowStatusBar' 'FullWidth'
+# Show previews for remote files (smb://, sftp://, network mounts) up to 10 GiB.
+# KIO's default of 0 turns remote previews off. The value is in bytes.
+kwriteconfig6 --file kdeglobals --group 'PreviewSettings' --key 'MaximumRemoteSize' '10737418240'
 
 
 # =====================================================================================

@@ -31,11 +31,24 @@
         group: root
         mode: "0644"
 
-    - name: Install VSCodium .deb file
+    # apt-get, not the apt module: the module checks a .deb with python-apt, which ignores packages that
+    # provide a versioned dependency. On a host upgraded from Debian 12 that still has the config record (rc)
+    # of libglib2.0-0, it fails although libglib2.0-0t64 provides it.
+    - name: Install VSCodium .deb file # noqa: command-instead-of-module
       when: not ansible_check_mode
-      ansible.builtin.apt:
-        deb: "/tmp/vscodium/codium.deb"
-        allow_downgrade: true
+      ansible.builtin.command:
+        argv:
+          - apt-get
+          - --yes
+          - --allow-downgrades
+          - --option=Dpkg::Options::=--force-confdef
+          - --option=Dpkg::Options::=--force-confold
+          - --option=DPkg::Lock::Timeout=60
+          - install
+          - /tmp/vscodium/codium.deb
+      environment:
+        DEBIAN_FRONTEND: noninteractive
+      changed_when: true # only runs when the installed version differs
 
     - name: Remove VSCodium download dir
       ansible.builtin.file:

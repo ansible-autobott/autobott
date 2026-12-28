@@ -15,7 +15,7 @@ aether: {}
 
 # Default configuration structure
 aether_defaults:
-  version: 0.13.4
+  version: 0.14.0
 
   # System packages installed with the role. libchromaprint-tools provides `fpcalc`
   # (Chromaprint/AcoustID audio fingerprinting), used by aether for track and album identification.
@@ -145,3 +145,4 @@ aether_defaults:
 # Supported aether versions and the sha256 checksum of their amd64 (GOAMD64 v3) .deb.
 aether_checksums:
   "0.13.4": "aebbd426c5d7f42c7c8953751b1c324e82377c73475eb149a18780fddda13447"
+  "0.14.0": "174594b635e29e426ea68263df95a47df7cb5518935cfe6902ab4690299621bc"

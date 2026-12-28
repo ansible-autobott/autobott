@@ -36,6 +36,12 @@ samba_defaults:
     # Enable SMB3 POSIX extensions. Clients that mount with the "posix" option
     # get POSIX file names and modes; force user/group still apply on the server.
     smb3_unix_extensions: true
+    # Translate characters that SMB forbids in names (" * : < > ? \ |) on all shares with
+    # vfs_catia, so clients that remap them (Linux "mapposix" mounts, macOS) can open files
+    # created on the server. Does not cover names that end in a dot or a space.
+    # Files that such clients created before this was on hold the replacement characters
+    # (U+F020-U+F027) on disk and must be renamed, otherwise they stop opening.
+    catia: true
 
   # Default share settings, can be overwritten per share
   share_defaults:

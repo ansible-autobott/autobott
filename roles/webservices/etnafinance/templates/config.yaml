@@ -87,6 +87,9 @@ Settings:
   # Enabling it also enables InvestmentInstruments (required dependency).
   PaperTrading: {{ etnafiance_config.settings.paperTrading | default(false) | lower }}
 
+  # Enable pension simulator: AHV, 2nd pillar and early retirement spending plan (etna-finance >= 0.12.0).
+  PensionSimulator: {{ etnafiance_config.settings.pensionSimulator | default(false) | lower }}
+
   # Maximum file upload size for transaction attachments, in MB.
   # 0 or omitted = default (10 MB).
   # MaxAttachmentSizeMB: 10

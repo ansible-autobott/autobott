@@ -38,6 +38,16 @@
         dest: /etc/samba/smb.conf
         mode: "0644"
         validate: "testparm -s %s"
+      notify: restart samba
+
+    # Reports (and with --fix renames) file names that SMB clients cannot open
+    - name: Install the smb-file-integrity script
+      ansible.builtin.copy:
+        src: smb-file-integrity.py
+        dest: /usr/local/sbin/smb-file-integrity.py
+        owner: root
+        group: root
+        mode: "0755"
 
     # ====================================================
     # Users

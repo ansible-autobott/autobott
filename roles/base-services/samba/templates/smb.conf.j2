@@ -85,6 +85,13 @@ unix extensions = yes
 # "unix extensions" above only applies to SMB1.
 smb3 unix extensions = {{ samba_config.global.smb3_unix_extensions | lower }}
 
+{% if samba_config.global.catia | bool %}
+# Translate characters illegal in SMB names to the replacements that clients send:
+# " * : < > ? \ | <-> U+F020 .. U+F027
+vfs objects = catia
+catia:mappings = 0x22:0xf020,0x2a:0xf021,0x3a:0xf022,0x3c:0xf023,0x3e:0xf024,0x3f:0xf025,0x5c:0xf026,0x7c:0xf027
+{% endif %}
+
 
 # ===================================================================================================
 # SHARES

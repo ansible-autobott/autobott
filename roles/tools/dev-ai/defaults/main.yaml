@@ -77,11 +77,11 @@ herdr_assets:
 # Native binary from the release bucket; version -> arch -> sha256 of the <platform> binary,
 # from <base_url>/<version>/manifest.json (.platforms["<platform>"].checksum).
 # Latest stable version: <base_url>/stable
-claude_code_default_version: "2.1.267"
+claude_code_default_version: "2.1.352"
 claude_code_versions:
-  "2.1.267":
-    amd64: "0399c793ff571d5946ef923d80b4f330d05ac4b6842a6b0775468f5d389403c0"
-    arm64: "226a4e009574044a18bf5495f127806b2a1bfcbf25b3c01608705fafee95fefb"
+  "2.1.352":
+    amd64: "8bc94a846d365351c589c3e249b3c15de0f4fa7b17e32b903ad137d9cfdfa2fa"
+    arm64: "c8cb45c2b0d99c8ff8c8d5c82bee3164a367da500de74635afb656278edf8588"
 claude_code_base_url: "https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases"
 
 # Per-user shell settings, written to ~/.bashrc.d/20_claude-code.bashrc of every enabled

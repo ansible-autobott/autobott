@@ -10,7 +10,7 @@ run_role_etnafiance: false
 etnafiance: {}
 # Default configuration structure
 etnafiance_defaults:
-  version: 0.11.4
+  version: 0.12.1
   # User and group configuration
   user:
     name: etnafiance
@@ -31,6 +31,8 @@ etnafiance_defaults:
     taxSimulator: false
     # etna-finance >= 0.11.4; enabling it also enables investmentInstruments
     paperTrading: false
+    # etna-finance >= 0.12.0
+    pensionSimulator: false
 
   # Service configuration
   service:
@@ -66,3 +68,6 @@ etnafiance_checksums:
   "0.11.2": "e4b9cd606dc5caf14f7bbd4070aaade743c145ae83e35c21d295192c348b21af"
   "0.11.3": "5772a32bf49a8315083dcb9ec3540c91c1a44794b7e3ebc08bc236eddb5afa37"
   "0.11.4": "1c210ab1ae7c21ebdaca3ab40ae63c9217dd85900a28968598adfc62b19d326f"
+  # 0.12.0: the first start converts the category rules, going back needs a backup made before the upgrade
+  "0.12.0": "2554cc0c4ae66d2070153f8e2a3101e1dad406ece1173566f61f7c47ca63f7fe"
+  "0.12.1": "18d0ce62b2b3737dc0d2cdc241b5ec569229ad3c396f6f7150d2b3cda55199ea"

@@ -1,0 +1,54 @@
+---
+# Purge the leftovers of replaced packages
+#
+# A release upgrade renames libraries (libglib2.0-0 -> libglib2.0-0t64) and removes the old package without
+# purging it, which leaves its record in dpkg (state "rc"). The apt module checks a local .deb with python-apt,
+# which then finds the old record instead of the installed package that provides the name, and fails with
+# "Dependency is not satisfiable".
+#
+# Only removed packages whose name an installed package provides are purged. Other removed packages keep their
+# config files.
+
+- name: "Purge the leftovers of replaced packages"
+  tags:
+    - "linux-upgrade"
+    - "linux_upgrade"
+    - "never"
+  block:
+    - name: "List the package records and what they provide"
+      ansible.builtin.command:
+        argv:
+          - dpkg-query
+          - --show
+          - "--showformat=${db:Status-Abbrev}|${binary:Package}|${Provides}\\n"
+      register: linux_apt_dpkg_records
+      changed_when: false
+      check_mode: false # read-only
+
+    - name: "Find removed packages whose name an installed package provides"
+      ansible.builtin.set_fact:
+        linux_apt_replaced_leftovers: >-
+          {{ linux_apt_removed | select('match', '^(' ~ (linux_apt_replaced | map('regex_escape') | join('|')) ~ ')(:|$)') | list
+             if linux_apt_replaced | length > 0 else [] }}
+      vars:
+        # "<name>" or "<name>:<arch>"
+        linux_apt_removed: >-
+          {{ linux_apt_dpkg_records.stdout_lines | select('match', '^rc') | map('split', '|') | map(attribute=1) | list }}
+        # "libglib2.0-0 (= 2.84.4-3), libgio-2.0-0 (= 2.84.4-3)" -> the names
+        linux_apt_provided: >-
+          {{ linux_apt_dpkg_records.stdout_lines | select('match', '^ii') | map('split', '|') | map(attribute=2)
+             | map('split', ',') | flatten | map('trim') | map('regex_replace', ' .*$', '') | select | unique | list }}
+        linux_apt_replaced: >-
+          {{ linux_apt_removed | map('regex_replace', ':.*$', '') | unique | intersect(linux_apt_provided) }}
+
+    - name: "Show the leftovers to purge"
+      ansible.builtin.debug:
+        var: linux_apt_replaced_leftovers
+      when: linux_apt_replaced_leftovers | length > 0
+
+    - name: "Purge the leftovers"
+      ansible.builtin.apt:
+        name: "{{ linux_apt_replaced_leftovers }}"
+        state: absent
+        purge: true
+      when: linux_apt_replaced_leftovers | length > 0

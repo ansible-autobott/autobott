@@ -52,7 +52,7 @@
     - name: "Perform system updates"
       ansible.builtin.include_tasks:
         file: upgrade.yaml
-      when: "'linux-upgrade' in ansible_run_tags"
+      when: ansible_run_tags | intersect(['linux-upgrade', 'linux_upgrade']) | length > 0
 
     - name: "Handle distribution upgrade if needed"
       ansible.builtin.include_tasks:
@@ -61,7 +61,15 @@
       when:
         - linux_apt_data.release | default('') | length > 0
         - ansible_facts.distribution_release != linux_apt_data.release
-        - "'linux-upgrade' in ansible_run_tags"
+        - ansible_run_tags | intersect(['linux-upgrade', 'linux_upgrade']) | length > 0
+
+    # after both upgrades: hosts already on the target release skip distupgrade.yaml
+    - name: "Purge the leftovers of replaced packages"
+      ansible.builtin.include_tasks:
+        file: purge_replaced.yaml
+      when:
+        - linux_apt_data.purge_replaced_leftovers | bool
+        - ansible_run_tags | intersect(['linux-upgrade', 'linux_upgrade']) | length > 0
 
     - name: "Configure automatic updates"
       block:

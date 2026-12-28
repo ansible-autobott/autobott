@@ -12,6 +12,11 @@ linux_apt_defaults:
   # Target distribution release for upgrades (empty string disables release upgrades)
   release: ""
 
+  # At the end of a linux-upgrade run, purge removed packages (dpkg state "rc") whose name an installed
+  # package now provides, e.g. libglib2.0-0 (replaced by libglib2.0-0t64). They make the installation of
+  # a local .deb fail. Deletes the config files these packages left behind; other removed packages keep theirs.
+  purge_replaced_leftovers: true
+
   # Repository mirror settings
   mirror_country: "ch" # Country code for mirror selection
 

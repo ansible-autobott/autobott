@@ -1,6 +1,8 @@
 ansible==14.4.0
-passlib==1.7.4
+# password_hash('bcrypt') of the authelia roles on a controller without libxcrypt (e.g. macOS): ansible-core then
+# falls back to passlib. libpass is the maintained passlib.
+libpass==1.9.3
 argon2-cffi
-bcrypt==4.0.1
+bcrypt==5.0.0
 paramiko
 ansible-lint==26.9.0

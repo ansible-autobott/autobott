@@ -45,6 +45,7 @@ firewall_required:
 
   allowed_outbound_udp:
     - 53 # DNS
+    - 123 # NTP: keeps the clock in sync (TLS, TOTP; Authelia refuses to start when the clock drifts)
 
 # Drop-in rules: other roles (e.g. k3s) register the UFW rules they need as one JSON file each in this
 # directory. The firewall always applies every drop-in, so these rules survive the reset done on config changes.

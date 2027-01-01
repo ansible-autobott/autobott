@@ -48,9 +48,9 @@ k3s_defaults:
   servicelb_ports: []
 
   # Redirect every HTTP request (http_port) to HTTPS (https_port) with a permanent redirect, cluster-wide in Traefik:
-  # apps need no redirect of their own. Turn it on once the sites have real certificates: until then HTTPS serves
-  # Traefik's self-signed one, and browsers keep a permanent redirect cached even after it is turned off.
-  https_redirect: false
+  # apps need no redirect of their own. On by default; set false to opt out, e.g. while HTTPS still serves a
+  # self-signed certificate. Browsers keep a permanent redirect cached even after it is turned off.
+  https_redirect: true
 
 # Supported k3s versions and checksums (sha256 of the k3s binary)
 k3s_checksums:

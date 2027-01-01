@@ -14,6 +14,8 @@
   tags:
     - k8s-docmost
     - k8s_docmost
+    - k8s-apps
+    - k8s_apps
   when: run_role_k8s_docmost | bool
   block:
     # no_log: from -v on, the result would print the secrets

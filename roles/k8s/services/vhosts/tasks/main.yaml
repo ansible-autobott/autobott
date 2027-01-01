@@ -11,6 +11,8 @@
   tags:
     - k8s-vhosts
     - k8s_vhosts
+    - k8s-apps
+    - k8s_apps
   when: run_role_k8s_vhosts | bool
   block:
     # no_log: the tenants' routes hold basic auth passwords
@@ -287,6 +289,8 @@
           tags:
             - k8s-vhosts
             - k8s_vhosts
+            - k8s-apps
+            - k8s_apps
       loop: "{{ k8s_vhosts_tenants }}"
       loop_control:
         loop_var: k8s_vhosts_tenant

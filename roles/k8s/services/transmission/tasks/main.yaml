@@ -13,6 +13,8 @@
   tags:
     - k8s-transmission
     - k8s_transmission
+    - k8s-apps
+    - k8s_apps
   when: run_role_k8s_transmission | bool
   block:
     # no_log: from -v on, the result would print the whole configuration, the RPC password included

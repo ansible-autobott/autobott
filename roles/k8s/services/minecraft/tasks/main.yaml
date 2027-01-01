@@ -11,6 +11,8 @@
   tags:
     - k8s-minecraft
     - k8s_minecraft
+    - k8s-apps
+    - k8s_apps
   when: run_role_k8s_minecraft | bool
   vars:
     # The Java heap in MiB (xms, xmx), and the pod's memory: the heap plus the JVM's own memory

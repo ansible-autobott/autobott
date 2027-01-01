@@ -12,6 +12,8 @@
   tags:
     - k8s-zitadel
     - k8s_zitadel
+    - k8s-apps
+    - k8s_apps
   when: run_role_k8s_zitadel | bool
   block:
     # no_log: from -v on, the result would print the whole configuration, the secrets and the admin's password

@@ -13,6 +13,8 @@
   tags:
     - k8s-monitoring
     - k8s_monitoring
+    - k8s-apps
+    - k8s_apps
   when: run_role_k8s_monitoring | bool
   block:
     # no_log: from -v on, the result would print Grafana's admin password

@@ -13,6 +13,8 @@
   tags:
     - k8s-mariadb
     - k8s_mariadb
+    - k8s-apps
+    - k8s_apps
   when: run_role_k8s_mariadb | bool
   block:
     - name: Set merged mariadb configuration

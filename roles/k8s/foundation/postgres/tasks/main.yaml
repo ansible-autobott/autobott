@@ -12,6 +12,8 @@
   tags:
     - k8s-postgres
     - k8s_postgres
+    - k8s-apps
+    - k8s_apps
   when: run_role_k8s_postgres | bool
   block:
     - name: Set merged postgres configuration

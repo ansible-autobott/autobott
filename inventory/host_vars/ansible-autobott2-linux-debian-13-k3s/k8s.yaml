@@ -169,9 +169,11 @@ k8s_transmission:
   # test VM only; on a real host it goes in the inventory secrets
   rpc:
     password: vagrant-only-transmission
-  # created by the servarr role above (create: true there only)
+  # Shared with servarr, which also creates it. transmission runs first (servarr's post setup adds it to the *arrs), so
+  # on a fresh VM it creates the folder itself: root only creates it when it is missing.
   downloads:
     path: /srv/downloads
+    create: true
   sso: true
   routes:
     - hosts:

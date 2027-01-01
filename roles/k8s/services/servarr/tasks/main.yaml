@@ -13,6 +13,8 @@
   tags:
     - k8s-servarr
     - k8s_servarr
+    - k8s-apps
+    - k8s_apps
   when: run_role_k8s_servarr | bool
   block:
     # no_log: from -v on, the result would print the whole configuration, transmission's RPC password included

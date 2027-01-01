@@ -12,6 +12,8 @@
   tags:
     - k8s-aether
     - k8s_aether
+    - k8s-apps
+    - k8s_apps
   when: run_role_k8s_aether | bool
   block:
     # no_log: from -v on, the result would print the admin's password and the API keys

@@ -142,11 +142,52 @@
 
   # Fail fast, before any role, when the host can't deploy: no admin kubeconfig, no kubernetes Python library (both
   # from the k3s role), or no cluster answering behind the kubeconfig (not installed, or not running). Any cluster
-  # passes, not only k3s. Runs with every tag, and only on the hosts with a run_role_k8s_* role on, so a host with none
-  # is still never contacted.
+  # passes, not only k3s. Runs with the tag of every Kubernetes role (and with no tag), never with another role's tag:
+  # a run of e.g. cli-apps on a host whose cluster is down must not fail here. Only on the hosts with a run_role_k8s_*
+  # role on, so a host with none is still never contacted. A new Kubernetes role adds its tags to this list.
   pre_tasks:
     - name: Check that the host can deploy to its cluster
-      tags: [always]
+      tags:
+        - k8s-apps
+        - k8s_apps
+        - k8s-certmanager
+        - k8s_certmanager
+        - k8s-cnpg
+        - k8s_cnpg
+        - k8s-mariadb-operator
+        - k8s_mariadb_operator
+        - k8s-postgres
+        - k8s_postgres
+        - k8s-mariadb
+        - k8s_mariadb
+        - k8s-authelia
+        - k8s_authelia
+        - k8s-zitadel
+        - k8s_zitadel
+        - k8s-transmission
+        - k8s_transmission
+        - k8s-servarr
+        - k8s_servarr
+        - k8s-jellyfin
+        - k8s_jellyfin
+        - k8s-vhosts
+        - k8s_vhosts
+        - k8s-aether
+        - k8s_aether
+        - k8s-dashi
+        - k8s_dashi
+        - k8s-docmost
+        - k8s_docmost
+        - k8s-etnafinance
+        - k8s_etnafinance
+        - k8s-immich
+        - k8s_immich
+        - k8s-minecraft
+        - k8s_minecraft
+        - k8s-monitoring
+        - k8s_monitoring
+        - k8s-samplecontent
+        - k8s_samplecontent
       when: >-
         query('ansible.builtin.vars', *query('ansible.builtin.varnames', '^run_role_k8s_'))
         | map('bool') | select | list | length > 0

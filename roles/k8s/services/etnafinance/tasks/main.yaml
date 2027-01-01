@@ -11,6 +11,8 @@
   tags:
     - k8s-etnafinance
     - k8s_etnafinance
+    - k8s-apps
+    - k8s_apps
   when: run_role_k8s_etnafinance | bool
   block:
     - name: Set merged etnafinance configuration

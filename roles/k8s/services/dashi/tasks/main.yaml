@@ -11,6 +11,8 @@
   tags:
     - k8s-dashi
     - k8s_dashi
+    - k8s-apps
+    - k8s_apps
   when: run_role_k8s_dashi | bool
   block:
     - name: Set merged dashi configuration

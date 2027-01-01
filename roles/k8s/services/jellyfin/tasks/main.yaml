@@ -11,6 +11,8 @@
   tags:
     - k8s-jellyfin
     - k8s_jellyfin
+    - k8s-apps
+    - k8s_apps
   when: run_role_k8s_jellyfin | bool
   block:
     - name: Set merged jellyfin configuration

@@ -11,6 +11,8 @@
   tags:
     - k8s-cnpg
     - k8s_cnpg
+    - k8s-apps
+    - k8s_apps
   when: run_role_k8s_cnpg | bool
   module_defaults:
     group/kubernetes.core.k8s: "{{ k8s_admin_access }}"

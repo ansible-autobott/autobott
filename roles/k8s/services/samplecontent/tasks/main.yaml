@@ -17,6 +17,8 @@
   tags:
     - k8s-samplecontent
     - k8s_samplecontent
+    - k8s-apps
+    - k8s_apps
   when: run_role_k8s_samplecontent | bool
   block:
     - name: Set merged sample content configuration

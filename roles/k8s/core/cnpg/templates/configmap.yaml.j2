@@ -1,0 +1,11 @@
+---
+# The operator's configuration, which it reads when it starts: its Deployment carries a checksum of this file, so a
+# change restarts it
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cnpg-controller-manager-config
+data:
+  # An operator upgrade replaces the instance manager inside the running PostgreSQL pod instead of restarting
+  # PostgreSQL
+  ENABLE_INSTANCE_MANAGER_INPLACE_UPDATES: "true"

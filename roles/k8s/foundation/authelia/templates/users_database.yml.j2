@@ -1,0 +1,18 @@
+{#
+  Authelia's users file, embedded in the Secret. The passwords are bcrypt hashes with a salt that stays the same
+  between runs: the user's salt, or, when it is empty or left out, one derived from the username and the session
+  secret (21 hex characters and a '.': a valid 22-character bcrypt salt). An empty salt must not reach
+  password_hash, which would pick a random one: hence default(..., true). So the file renders byte-identical on every
+  run, and Authelia only restarts (checksum/config) when a user changes.
+#}
+{% set ns = namespace(users={}) %}
+{% for user in k8s_authelia_config.users %}
+{%   set default_salt = ((user.username ~ k8s_authelia_config.secrets.session) | hash('sha256'))[:21] ~ '.' %}
+{%   set ns.users = ns.users | combine({user.username | string: {
+       'password': user.password | string | password_hash('bcrypt', user.salt | default(default_salt, true) | string),
+       'displayname': user.displayname | default(user.username) | string,
+       'email': user.email,
+       'groups': user.groups | default([]),
+       'disabled': user.disabled | default(false) | bool}}) %}
+{% endfor %}
+{{ {'users': ns.users} | to_nice_yaml(indent=2) }}

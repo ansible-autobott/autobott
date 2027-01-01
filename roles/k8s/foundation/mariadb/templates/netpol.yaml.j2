@@ -1,0 +1,40 @@
+---
+# Who reaches MariaDB, on 3306: the pods that carry the label autobott-k8s/mariadb-client, in any namespace: the apps
+# that have a database on it (whoever writes a pod's manifest sets its labels; pods have no API token to add it
+# themselves).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-mariadb-clients
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              autobott-k8s/mariadb-client: "true"
+      ports:
+        - port: 3306
+---
+# The mariadb-operator reaches MariaDB on 3306: it logs in as root to make the apps' logins, databases and grants
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-operator
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ k8s_config.mariadb_operator.namespace }}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: mariadb-operator
+      ports:
+        - port: 3306

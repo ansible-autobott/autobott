@@ -1,0 +1,55 @@
+---
+# ============================================================================================================
+# Shared MariaDB Role Defaults
+# ============================================================================================================
+# One MariaDB for every app that keeps its data there, in its own namespace, run by the mariadb-operator
+# (core/mariadb_operator, which must run first). The apps never read these settings: each app role makes its own login
+# and database with the MariaDB helper (k8s_mariadb), and gets a Secret that says how to reach it. MariaDB's data stays
+# in a host directory that root turns into a PersistentVolume. The MariaDB twin of foundation/postgres. See About.md.
+#
+# The role makes its own namespace (k8s.mariadb.namespace), and with state: absent deletes it.
+#
+# Every variable starts with k8s_: this repo reads the same inventory as autobott, whose roles use run_role_<name>
+# and <name> for their bare-OS installs on the same hosts.
+
+# Role execution control
+run_role_k8s_mariadb: false
+
+# The namespace of the mariadb-operator, which the NetworkPolicy lets in and which the role's own namespace may never
+# be, is a cluster setting: k8s.mariadb_operator.namespace.
+
+# User configuration override (will be merged with k8s_mariadb_defaults)
+k8s_mariadb: {}
+
+# Default configuration structure
+k8s_mariadb_defaults:
+  # present, or absent to delete the shared MariaDB with its namespace and its PersistentVolume: refused while an app
+  # still has a database on it (remove that app, or its database, in an earlier run). data_dir stays, with the data of
+  # the apps, and so does the operator; deploying the MariaDB again is then refused while data_dir holds that data
+  # (About.md).
+  state: present
+
+  # The namespace and the name of the server (a MariaDB object, and its Service) are cluster settings, not this role's:
+  # k8s.mariadb.namespace and k8s.mariadb.name (vars/k8s.yaml), which the MariaDB helper reads too.
+
+  # docker.io/library/mariadb image tag (the operator's default image). A new major version upgrades the data in
+  # place, for every app at once (the MariaDB sets updateStrategy.mariadbAutoUpgradeEnabled, so the image runs
+  # mariadb-upgrade at start).
+  version: "12.3.3"
+
+  # User and group MariaDB runs as: the mysql user of the mariadb image. Owner of data_dir.
+  uid: 999
+  gid: 999
+  # MariaDB's data. Root creates it, owned by uid:gid, mode 0750.
+  data_dir: /var/lib/autobott-k8s/mariadb
+
+  # my.cnf settings of the [mariadb] section on top of the operator's, e.g. max_connections: 200. A change restarts
+  # MariaDB, and with it every app's connections.
+  my_cnf: {}
+
+  resources:
+    requests:
+      cpu: 50m
+      memory: 256Mi
+    limits:
+      memory: 1Gi

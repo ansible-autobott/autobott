@@ -1,0 +1,25 @@
+{% set postgres = k8s_config.postgres %}
+{% for login in k8s_postgres_logins %}
+---
+# The login of the database {{ k8s_postgres_namespace }}/{{ login.name }} on the shared PostgreSQL, made and kept by
+# CloudNativePG, with the password of the Secret <login>-login next to it (secret.yaml.j2). It can log in and nothing
+# more: it owns its database (database.yaml.j2), and the server's pg_hba lets it reach only the database with its own
+# name. retain: deleting this object (the role dropped the database, or went absent) leaves the login in PostgreSQL.
+apiVersion: postgresql.cnpg.io/v1
+kind: DatabaseRole
+metadata:
+  name: {{ login.login }}
+  namespace: {{ postgres.namespace }}
+  labels:
+    app.kubernetes.io/managed-by: autobott-k8s
+    autobott-k8s/namespace: {{ k8s_postgres_namespace }}
+    autobott-k8s/database: {{ login.name }}
+spec:
+  cluster:
+    name: {{ postgres.cluster }}
+  name: {{ login.login }}
+  login: true
+  passwordSecret:
+    name: {{ login.login }}-login
+  databaseRoleReclaimPolicy: retain
+{% endfor %}

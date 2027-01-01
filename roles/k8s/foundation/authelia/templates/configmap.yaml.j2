@@ -1,0 +1,9 @@
+---
+# Authelia's configuration, without secrets: mounted on /config with the users file of the Secret
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: authelia
+data:
+  configuration.yml: |
+{{ lookup('ansible.builtin.template', 'configuration.yml.j2') | indent(4, first=true) }}

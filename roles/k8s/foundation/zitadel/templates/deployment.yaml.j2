@@ -1,0 +1,220 @@
+{% set config = k8s_zitadel_config %}
+{# Zitadel's URL as browsers reach it, the port left out on HTTPS's own: what Zitadel itself builds from its config #}
+{% set external_url = 'https://' ~ config.route.host
+                      ~ ('' if config.https_port | int == 443 else ':' ~ config.https_port | int) %}
+{#
+  Zitadel's connection to its database: the variable it reads -> the key of the PostgreSQL helper's Secret
+  zitadel-postgres that fills it. Environment variables win over the configuration file. One list for both containers, so that the
+  init container and Zitadel always use the same database.
+#}
+{% set database_env = {'ZITADEL_DATABASE_POSTGRES_HOST': 'POSTGRES_HOST',
+                       'ZITADEL_DATABASE_POSTGRES_PORT': 'POSTGRES_PORT',
+                       'ZITADEL_DATABASE_POSTGRES_DATABASE': 'POSTGRES_DB',
+                       'ZITADEL_DATABASE_POSTGRES_USER_USERNAME': 'POSTGRES_USER',
+                       'ZITADEL_DATABASE_POSTGRES_USER_PASSWORD': 'POSTGRES_PASSWORD'} %}
+---
+# Zitadel first: the login UI calls its API
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: zitadel
+spec:
+  replicas: 1
+  # One version on the database at a time: Zitadel migrates it as it starts
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: zitadel
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: zitadel
+        # The shared PostgreSQL only lets in the pods that carry this label. The login UI never talks to PostgreSQL.
+        autobott-k8s/postgres-client: "true"
+      annotations:
+        # Zitadel reads its configuration, the login UI's public key and its secrets at start: a change rolls the pod.
+        # Not included: the Secret zitadel-postgres, which the PostgreSQL helper makes, not a template (see About.md).
+        checksum/config: >-
+          {{ (lookup('ansible.builtin.template', 'configmap.yaml.j2')
+              ~ lookup('ansible.builtin.template', 'secret.yaml.j2')) | hash('sha256') }}
+    spec:
+      automountServiceAccountToken: false
+      # Zitadel reads every ZITADEL_* variable as configuration: the variables of the Service zitadel
+      # (ZITADEL_PORT=tcp://...) would replace its Port
+      enableServiceLinks: false
+      # The image's user, zitadel. It writes no files: its data is all in PostgreSQL.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        # On every start: creates or checks Zitadel's schemas and tables in its database, with its own login.
+        # The PostgreSQL helper created the login and the database (the login owns it), so the steps of zitadel
+        # init that need a PostgreSQL admin (user, database, grant) are left out.
+        - name: init
+          image: ghcr.io/zitadel/zitadel:{{ config.version }}
+          args:
+            - init
+            - zitadel
+            - --config=/config/zitadel.yaml
+          env:
+{% for name, key in database_env.items() %}
+            - name: {{ name }}
+              valueFrom:
+                secretKeyRef:
+                  name: zitadel-postgres
+                  key: {{ key }}
+{% endfor %}
+          resources: {{ config.resources | to_json }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              readOnly: true
+            - name: secrets
+              mountPath: /secrets
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      containers:
+        - name: zitadel
+          image: ghcr.io/zitadel/zitadel:{{ config.version }}
+          # Migrates the schemas to this version, creates the first instance on an empty database, then serves
+          args:
+            - start-from-setup
+            - --config=/config/zitadel.yaml
+            - --steps=/secrets/steps.yaml
+            - --masterkeyFile=/secrets/masterkey
+          env:
+{% for name, key in database_env.items() %}
+            - name: {{ name }}
+              valueFrom:
+                secretKeyRef:
+                  name: zitadel-postgres
+                  key: {{ key }}
+{% endfor %}
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /debug/ready
+              port: http
+          resources: {{ config.resources | to_json }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              readOnly: true
+            - name: secrets
+              mountPath: /secrets
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: zitadel
+        # without fsGroup the files are root's, readable by all
+        - name: secrets
+          secret:
+            secretName: zitadel
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: login
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: login
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: login
+      annotations:
+        # The login UI reads its key at start: a new key rolls the pod
+        checksum/key: "{{ k8s_zitadel_login_key | hash('sha256') }}"
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # The image's user, nextjs
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: login
+          image: ghcr.io/zitadel/zitadel-login:{{ config.version }}
+          env:
+            # Zitadel inside the namespace, over h2c
+            - name: ZITADEL_API_URL
+              value: http://zitadel:8080
+            - name: NEXT_PUBLIC_BASE_PATH
+              value: /ui/v2/login
+            # Its calls to Zitadel are JWTs of the system user login-client, signed with this key
+            - name: ZITADEL_LOGINCLIENT_KEYFILE
+              value: /login-client/login-client.key
+            # The audience Zitadel expects in them: its URL as browsers reach it
+            - name: AUDIENCE
+              value: "{{ external_url }}"
+            # Its calls go through the Service, not the ingress: they name the instance's host, as browsers do
+            - name: CUSTOM_REQUEST_HEADERS
+              value: "Host:{{ config.route.host }},X-Forwarded-Proto:https"
+            # Signs the login UI's session cookie
+            - name: ZITADEL_SESSION_COOKIE_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: login
+                  key: ZITADEL_SESSION_COOKIE_SECRET
+            # Its telemetry would look for Google Cloud's metadata server at every start
+            - name: METADATA_SERVER_DETECTION
+              value: none
+          ports:
+            - name: http
+              containerPort: 3000
+          readinessProbe:
+            httpGet:
+              path: /ui/v2/login/ready
+              port: http
+          resources: {{ config.login_resources | to_json }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: key
+              mountPath: /login-client
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        # without fsGroup the file is root's, readable by all
+        - name: key
+          secret:
+            secretName: login
+            items:
+              - key: login-client.key
+                path: login-client.key
+        - name: tmp
+          emptyDir: {}

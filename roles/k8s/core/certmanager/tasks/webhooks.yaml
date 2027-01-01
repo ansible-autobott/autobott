@@ -1,0 +1,37 @@
+---
+# ============================================================================================================
+# cert-manager: the scope of the webhook rules (tasks/webhooks.yaml, imported by tasks/main.yaml)
+# ============================================================================================================
+# Spells out the default scope of the rules of every webhook in a list of manifest documents: `scope: "*"`, unless a
+# rule sets a scope itself. Only the copy that the role applies changes, the files it comes from stay as published.
+#
+# Input:
+#   k8s_certmanager_webhooks_docs          the manifest documents (a list): webhook registrations, with anything else
+#                                          among them
+# Output:
+#   k8s_certmanager_webhooks_docs_scoped   the same list, in the same order: every rule of every webhook has a scope;
+#                                          documents without webhooks are unchanged
+
+# The API server fills in `scope: "*"` on every rule of a webhook registration, and server-side apply replaces a rule
+# list as a whole. Applied as published, the rules differ from the stored ones: once cert-manager's cainjector (which
+# applies server-side too) has put the CA into the registration, the next run re-stamps our managed fields and reports
+# the registration as changed (a dry run does too, until a real run has). With the scope spelled out applying changes
+# nothing. A scope the manifest sets itself is kept. no_log: from -v on, the result would print all of the documents
+# (cert-manager's are 1 MB).
+- name: Spell out the default scope of the webhook rules
+  ansible.builtin.set_fact:
+    k8s_certmanager_webhooks_docs_scoped: >-
+      {%- set out = namespace(docs=[]) -%}
+      {%- for doc in k8s_certmanager_webhooks_docs -%}
+      {%-   set hooks = namespace(all=[]) -%}
+      {%-   for hook in doc.webhooks | default([]) -%}
+      {%-     set rules = namespace(all=[]) -%}
+      {%-     for rule in hook.rules | default([]) -%}
+      {%-       set rules.all = rules.all + [{'scope': '*'} | combine(rule)] -%}
+      {%-     endfor -%}
+      {%-     set hooks.all = hooks.all + [hook | combine({'rules': rules.all}) if rules.all else hook] -%}
+      {%-   endfor -%}
+      {%-   set out.docs = out.docs + [doc | combine({'webhooks': hooks.all}) if hooks.all else doc] -%}
+      {%- endfor -%}
+      {{ out.docs }}
+  no_log: true

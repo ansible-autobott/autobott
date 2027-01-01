@@ -1,0 +1,269 @@
+---
+# ============================================================================================================
+# Zitadel Role
+# ============================================================================================================
+# Zitadel with its login UI, in its own namespace (k8s_zitadel.namespace), and its data in the shared PostgreSQL. Root
+# makes the namespace and claims it for this role (the namespace helper, k8s_namespace), makes Zitadel's login and
+# database on the shared PostgreSQL with the Secret zitadel-postgres (the PostgreSQL helper, k8s_postgres), applies the
+# NetworkPolicies, the Secrets, the ConfigMap and the Services, then the route (the route helper, k8s_route), then the
+# Deployments. state: absent deletes the database's objects (the data stays) and the namespace. See About.md.
+
+- name: Main zitadel deployment
+  tags:
+    - k8s-zitadel
+    - k8s_zitadel
+  when: run_role_k8s_zitadel | bool
+  block:
+    # no_log: from -v on, the result would print the whole configuration, the secrets and the admin's password
+    - name: Set merged zitadel configuration
+      ansible.builtin.set_fact:
+        k8s_zitadel_config: "{{ k8s_zitadel_defaults | combine(k8s_zitadel, recursive=true) }}"
+      no_log: true
+
+    - name: Fail if the state or the route's TLS is not valid
+      ansible.builtin.assert:
+        that:
+          - k8s_zitadel_config.state in ['present', 'absent']
+          - k8s_zitadel_config.route.tls in ['host', 'off', false]
+        fail_msg: >-
+          k8s_zitadel.state must be present or absent (got '{{ k8s_zitadel_config.state }}'), and
+          k8s_zitadel.route.tls host or "off" (got '{{ k8s_zitadel_config.route.tls }}').
+        quiet: true
+
+    # Not checked on absent: removing Zitadel needs none of its settings
+    - name: Check the settings
+      when: k8s_zitadel_config.state == 'present'
+      block:
+        # Zitadel refuses any other length: its pod would never get ready, and the run would wait for it. \\Z, not $: $
+        # also matches before a trailing newline. The message never shows the key.
+        - name: Fail if the masterkey is not 32 characters
+          ansible.builtin.assert:
+            that:
+              - k8s_zitadel_config.secrets.masterkey | string is match('^[!-~]{32}\\Z')
+            fail_msg: >-
+              Set Zitadel's masterkey in the inventory secrets, exactly 32 characters without spaces
+              (openssl rand -hex 16): k8s_zitadel.secrets.masterkey
+            quiet: true
+
+        # Zitadel would refuse a password that its default policy rejects as it creates the first instance: its pod
+        # would never get ready. Checked on every run, like the other secrets. The message never shows the password.
+        - name: Fail if the first admin's password does not fit Zitadel's password policy
+          ansible.builtin.assert:
+            that:
+              - k8s_zitadel_admin_password | length >= 8
+              - k8s_zitadel_admin_password is search('[a-z]')
+              - k8s_zitadel_admin_password is search('[A-Z]')
+              - k8s_zitadel_admin_password is search('[0-9]')
+              - k8s_zitadel_admin_password is search('[^A-Za-z0-9]')
+              - k8s_zitadel_config.first_instance.admin.username | default('', true) | string | length > 0
+            fail_msg: >-
+              Set the first admin of Zitadel in the inventory: a username
+              (k8s_zitadel.first_instance.admin.username) and, in the secrets, a password of 8 characters or more with a
+              lowercase and an uppercase letter, a digit and a symbol (k8s_zitadel.first_instance.admin.password).
+            quiet: true
+          vars:
+            k8s_zitadel_admin_password: >-
+              {{ k8s_zitadel_config.first_instance.admin.password | default('', true) | string }}
+
+        # The bool filter reads any other value as false, with only a deprecation warning
+        - name: Fail if registration is not a boolean
+          ansible.builtin.assert:
+            that:
+              - k8s_zitadel_config.first_instance.registration is boolean
+            fail_msg: >-
+              k8s_zitadel.first_instance.registration must be true or false (without quotes), got
+              '{{ k8s_zitadel_config.first_instance.registration }}'.
+            quiet: true
+
+        # Both are part of every URL Zitadel builds, the OIDC issuer included. Without this check a bad host would fail
+        # late, in the apply loop after root's changes, or leave Zitadel unable to find its instance.
+        - name: Fail if the host or the HTTPS port is not valid
+          ansible.builtin.assert:
+            that:
+              - k8s_zitadel_config.route.host | string is match(k8s_zitadel_host_pattern)
+              - k8s_zitadel_config.https_port | string is match('^[0-9]{1,5}\\Z')
+              - k8s_zitadel_config.https_port | int is ge(1)
+              - k8s_zitadel_config.https_port | int is le(65535)
+            fail_msg: >-
+              k8s_zitadel.route.host must be a host name (lowercase, without scheme or port) and k8s_zitadel.https_port
+              a port number, got '{{ k8s_zitadel_config.route.host }}' and '{{ k8s_zitadel_config.https_port }}'.
+            quiet: true
+          vars:
+            # lowercase DNS labels joined by dots, as an Ingress host
+            k8s_zitadel_host_pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*\Z'
+
+    # ==========================================================================================================
+    # Deploy
+    # ==========================================================================================================
+    - name: Deploy zitadel
+      when: k8s_zitadel_config.state == 'present'
+      module_defaults:
+        group/kubernetes.core.k8s: "{{ k8s_admin_access }}"
+      block:
+        - name: The app's namespace
+          ansible.builtin.import_role:
+            name: k8s_namespace
+          vars:
+            k8s_namespace_name: "{{ k8s_zitadel_config.namespace }}"
+            k8s_namespace_owner: zitadel
+
+        # The login and the database zitadel, and the Secret zitadel-postgres that Zitadel reads
+        - name: Zitadel's database on the shared PostgreSQL
+          ansible.builtin.import_role:
+            name: k8s_postgres
+          vars:
+            k8s_postgres_namespace: "{{ k8s_zitadel_config.namespace }}"
+            k8s_postgres_names:
+              - zitadel
+
+        # The login UI signs its calls to the API with a key of its own, which Zitadel checks with the public half
+        # (SystemAPIUsers in the ConfigMap). Only the two of them use it, so it is no setting: the role makes it once
+        # and keeps it in the Secret login. A new one (e.g. after state: absent) only restarts both.
+        - name: Find the login UI's key
+          kubernetes.core.k8s_info:
+            api_version: v1
+            kind: Secret
+            namespace: "{{ k8s_zitadel_config.namespace }}"
+            name: login
+          register: k8s_zitadel_login_secret
+          no_log: true
+
+        - name: Read the login UI's key
+          ansible.builtin.set_fact:
+            k8s_zitadel_login_key: >-
+              {{ ((k8s_zitadel_login_secret.resources | first).data['login-client.key'] | default('') | b64decode)
+                 if k8s_zitadel_login_secret.resources else '' }}
+          no_log: true
+
+        # On the machine that runs Ansible, not on the cluster's host: autobott-k8s only talks to the cluster's API.
+        # openssl comes with any Linux or macOS. Also in check mode: it changes nothing.
+        - name: Generate the login UI's key, the first time
+          when: k8s_zitadel_login_key | length == 0
+          delegate_to: localhost
+          become: false
+          ansible.builtin.command: openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048
+          register: k8s_zitadel_login_key_new
+          changed_when: false
+          check_mode: false
+          no_log: true
+
+        - name: Keep the new key
+          when: k8s_zitadel_login_key | length == 0
+          ansible.builtin.set_fact:
+            k8s_zitadel_login_key: "{{ k8s_zitadel_login_key_new.stdout }}"
+          no_log: true
+
+        # The PostgreSQL helper above writes it. Without it Zitadel's pod would never start. no_log: the Secret holds
+        # the database password. Not in check mode: the helper's dry run doesn't write it.
+        - name: Find the Secret with Zitadel's database login
+          kubernetes.core.k8s_info:
+            api_version: v1
+            kind: Secret
+            namespace: "{{ k8s_zitadel_config.namespace }}"
+            name: zitadel-postgres
+          register: k8s_zitadel_database_secret
+          no_log: true
+
+        - name: Fail if Zitadel's database Secret is missing
+          when: not ansible_check_mode
+          ansible.builtin.assert:
+            that:
+              - k8s_zitadel_database_secret.resources | length > 0
+            fail_msg: >-
+              The Secret zitadel-postgres (Zitadel's database login) is missing in the namespace
+              {{ k8s_zitadel_config.namespace }}, though the PostgreSQL helper (k8s_postgres) writes it just before:
+              look at that helper's tasks above and at the shared PostgreSQL (k8s.postgres).
+            quiet: true
+
+        # One template per resource kind, applied in the order of k8s_zitadel_manifests: the NetworkPolicies first, so
+        # no other pod of the cluster ever reaches the API; the Secrets, the ConfigMap and the Services before the
+        # route and the Deployments that use them. The Secrets are applied with no_log. The manifests don't set the
+        # namespace: the task does. Same apply as roles/k8s/services/samplecontent.
+        - name: Apply the zitadel manifests
+          kubernetes.core.k8s:
+            namespace: "{{ k8s_zitadel_config.namespace }}"
+            definition: "{{ item }}"
+            apply: true
+            server_side_apply:
+              field_manager: autobott-k8s
+              force_conflicts: true
+            wait: true
+          loop: >-
+            {{ query('ansible.builtin.template', *k8s_zitadel_manifests)
+               | map('ansible.builtin.from_yaml_all') | map('list') | flatten(levels=1) }}
+          loop_control:
+            label: "{{ item.kind }}/{{ item.metadata.name }}"
+          no_log: "{{ item.kind == 'Secret' }}"
+          vars:
+            k8s_zitadel_manifests:
+              - netpol.yaml.j2
+              - secret.yaml.j2
+              - configmap.yaml.j2
+              - service.yaml.j2
+
+        # One host, HTTPS only (Zitadel builds https URLs only), /ui/v2/login to the login UI and the rest to Zitadel,
+        # never behind the single sign-on: Zitadel has its own login. The front page links to the console.
+        - name: Zitadel's route
+          ansible.builtin.import_role:
+            name: k8s_route
+          vars:
+            k8s_route_namespace: "{{ k8s_zitadel_config.namespace }}"
+            k8s_route_owner: zitadel
+            k8s_route_list:
+              - name: zitadel
+                hosts:
+                  - "{{ k8s_zitadel_config.route.host }}"
+                paths:
+                  - path: /ui/v2/login
+                    service: login
+                  - path: /
+                    service: zitadel
+                sso: false
+                https_only: true
+                tls: "{{ k8s_zitadel_config.route.tls }}"
+                link: "{{ k8s_zitadel_config.route.link }}"
+                title: "{{ k8s_zitadel_config.route.title }}"
+                link_path: /ui/console/
+
+        # Zitadel (it sets up its schemas as it starts), then the login UI: wait: true waits for each pod
+        - name: Apply the zitadel Deployments
+          kubernetes.core.k8s:
+            namespace: "{{ k8s_zitadel_config.namespace }}"
+            definition: "{{ item }}"
+            apply: true
+            server_side_apply:
+              field_manager: autobott-k8s
+              force_conflicts: true
+            wait: true
+            # first image pulls are large, and Zitadel sets up its schemas on its first start
+            wait_timeout: 600
+          loop: >-
+            {{ query('ansible.builtin.template', 'deployment.yaml.j2')
+               | map('ansible.builtin.from_yaml_all') | map('list') | flatten(levels=1) }}
+          loop_control:
+            label: "{{ item.kind }}/{{ item.metadata.name }}"
+
+    # ==========================================================================================================
+    # Remove
+    # ==========================================================================================================
+    # The namespace first, with everything in it (Zitadel, its Secrets, the login UI's key, its route): its owner check
+    # fails a namespace that another role owns before anything is deleted. Then the database's objects (the helper
+    # with no database: the login and the database stay in PostgreSQL with their data), which it selects by label
+    # only and accepts a namespace that is gone
+    - name: Remove zitadel
+      when: k8s_zitadel_config.state == 'absent'
+      block:
+        - name: Delete the app's namespace
+          ansible.builtin.import_role:
+            name: k8s_namespace
+          vars:
+            k8s_namespace_name: "{{ k8s_zitadel_config.namespace }}"
+            k8s_namespace_owner: zitadel
+            k8s_namespace_state: absent
+
+        - name: Delete Zitadel's database objects
+          ansible.builtin.import_role:
+            name: k8s_postgres
+          vars:
+            k8s_postgres_namespace: "{{ k8s_zitadel_config.namespace }}"
+            k8s_postgres_names: []

@@ -1,0 +1,73 @@
+---
+# ============================================================================================================
+# CloudNativePG Role
+# ============================================================================================================
+# The CloudNativePG operator, installed from its release manifest. All of it as root with the admin kubeconfig
+# (k8s_admin_access): it is cluster-wide (resource types, ClusterRoles, webhooks) and no app lives in its namespace.
+# The roles that ask it for PostgreSQL come after this one (foundation/postgres, then the apps with a database).
+# See About.md.
+
+- name: Main CloudNativePG deployment
+  tags:
+    - k8s-cnpg
+    - k8s_cnpg
+  when: run_role_k8s_cnpg | bool
+  module_defaults:
+    group/kubernetes.core.k8s: "{{ k8s_admin_access }}"
+  vars:
+    # CloudNativePG's release manifest, kept as published in files/. It installs the operator in the namespace that
+    # the cluster settings name (k8s.cnpg.namespace, which foundation/postgres reads too). To upgrade: About.md.
+    k8s_cnpg_manifest: cnpg-1.30.1.yaml
+  block:
+    - name: Set merged CloudNativePG configuration
+      ansible.builtin.set_fact:
+        k8s_cnpg_config: "{{ k8s_cnpg_defaults | combine(k8s_cnpg, recursive=true) }}"
+
+    # Parsed once: 1.3 MB of YAML. no_log: from -v on, the result would print all of it.
+    - name: Read CloudNativePG's release manifest
+      ansible.builtin.set_fact:
+        k8s_cnpg_docs: >-
+          {{ lookup('ansible.builtin.file', k8s_cnpg_manifest)
+             | ansible.builtin.from_yaml_all | select | list }}
+      no_log: true
+
+    # In the manifest's order, with three additions: Pod Security restricted and the owner label
+    # (autobott-k8s/owner=cnpg, which keeps every app role out of it) on the operator's namespace (its pod meets
+    # restricted), the operator's configuration right after that namespace, and a checksum of the configuration on the
+    # operator's pod, which restarts the operator when it changes. The new resource types (CRDs) wait until the API
+    # serves them, the operator until it is available.
+    - name: Apply the operator's resources
+      kubernetes.core.k8s:
+        namespace: "{{ k8s_config.cnpg.namespace }}"
+        definition: "{{ item }}"
+        apply: true
+        server_side_apply:
+          field_manager: autobott-k8s
+          force_conflicts: true
+        wait: "{{ item.kind in ['CustomResourceDefinition', 'Deployment'] }}"
+        wait_condition: "{{ k8s_cnpg_established if item.kind == 'CustomResourceDefinition' else omit }}"
+        wait_timeout: 300
+      loop: >-
+        {{ (k8s_cnpg_docs | selectattr('kind', 'equalto', 'Namespace')
+            | map('combine', k8s_cnpg_namespace_patch, recursive=true) | list)
+           + (lookup('ansible.builtin.template', 'configmap.yaml.j2') | ansible.builtin.from_yaml_all | list)
+           + (k8s_cnpg_docs | rejectattr('kind', 'in', ['Namespace', 'Deployment']) | list)
+           + (k8s_cnpg_docs | selectattr('kind', 'equalto', 'Deployment')
+              | map('combine', k8s_cnpg_deployment_patch, recursive=true) | list) }}
+      loop_control:
+        label: "{{ item.kind }}/{{ item.metadata.name }}"
+      vars:
+        k8s_cnpg_established:
+          type: Established
+          status: "True"
+        k8s_cnpg_namespace_patch:
+          metadata:
+            labels:
+              pod-security.kubernetes.io/enforce: restricted
+              autobott-k8s/owner: cnpg
+        k8s_cnpg_deployment_patch:
+          spec:
+            template:
+              metadata:
+                annotations:
+                  checksum/config: "{{ lookup('ansible.builtin.template', 'configmap.yaml.j2') | hash('sha256') }}"

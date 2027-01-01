@@ -1,0 +1,59 @@
+{#
+  The Traefik Middlewares of the routes (k8s_route_routes, checked by tasks/main.yaml), in the route's namespace: the
+  route's Ingress names them in its router.middlewares annotation. One kind, one file: further Middlewares of a route
+  go here as more documents. No namespace: the apply task sets it.
+#}
+{% for route in k8s_route_routes if route.basic_auth %}
+---
+# Basic auth: the Secret <name>-basic-auth (secret.yaml.j2), whose key users is the htpasswd file
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: {{ route.name }}-basic-auth
+  labels:
+    app.kubernetes.io/managed-by: autobott-k8s
+    autobott-k8s/owner: {{ k8s_route_owner }}
+    autobott-k8s/route: {{ route.name }}
+spec:
+  basicAuth:
+    secret: {{ route.name }}-basic-auth
+{% endfor %}
+{% for route in k8s_route_routes if route.upstream_basic_auth %}
+---
+# The app's own login, added after the single sign-on: the browser never sees the app's prompt, so it never sends an
+# Authorization header that the sign-on would check. A headers Middleware reads no Secret: the login is in the clear
+# here (the apply and the lookups run with no_log)
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: {{ route.name }}-upstream-auth
+  labels:
+    app.kubernetes.io/managed-by: autobott-k8s
+    autobott-k8s/owner: {{ k8s_route_owner }}
+    autobott-k8s/route: {{ route.name }}
+spec:
+  headers:
+    customRequestHeaders:
+      Authorization: {{ ('Basic ' ~ (route.upstream_basic_auth.user ~ ':' ~ route.upstream_basic_auth.password)
+                         | b64encode) | to_json }}
+{% endfor %}
+{% for route in k8s_route_routes if route.redirect %}
+---
+# Redirect: the whole URL is replaced by redirect.to (the request path is not kept), the IngressRoute <name> names it.
+# permanent (default): 301 for GET, 308 for other methods (HEAD too); permanent: false: 302 for GET, 307 for the
+# others (Traefik picks the code by the method). "$" in the target is doubled: the replacement would read it as a
+# group
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: {{ route.name }}-redirect
+  labels:
+    app.kubernetes.io/managed-by: autobott-k8s
+    autobott-k8s/owner: {{ k8s_route_owner }}
+    autobott-k8s/route: {{ route.name }}
+spec:
+  redirectRegex:
+    regex: ".*"
+    replacement: {{ route.redirect.to | replace('$', '$$') | to_json }}
+    permanent: {{ route.redirect.permanent | default(true) | to_json }}
+{% endfor %}

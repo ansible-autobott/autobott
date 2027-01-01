@@ -1,0 +1,21 @@
+---
+# ============================================================================================================
+# PostgreSQL helper: inputs, set in the vars of the import (see the header of tasks/main.yaml)
+# ============================================================================================================
+# Not inventory settings: the importing role takes them from its own settings. The shared PostgreSQL it uses is the
+# cluster's (k8s_config.postgres).
+
+# The app's namespace (required): its database Secrets go there, and its logins and databases are named after it
+k8s_postgres_namespace: ""
+
+# The names of the app's databases, e.g. [myapp]: each gets the login and database <name> on the shared PostgreSQL and
+# the Secret <name>-postgres in the namespace. By convention the namespace's own name; a namespace with more than one
+# adds a suffix. A DNS label of at most 63 characters. []: none, and the objects of the databases the role had before
+# are deleted (their data stays in PostgreSQL)
+k8s_postgres_names: []
+
+# Extensions created in each of those databases by CloudNativePG, as the server's superuser, in this order, e.g.
+# [vector, vchord, cube, earthdistance]: for the extensions that the app's login may not create itself. Each must be
+# available on the shared PostgreSQL: vchord only with the cluster setting k8s.postgres.vectorchord. An extension taken
+# off the list stays in the database. []: none (default)
+k8s_postgres_extensions: []

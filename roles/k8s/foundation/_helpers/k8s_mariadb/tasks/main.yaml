@@ -1,0 +1,313 @@
+---
+# ============================================================================================================
+# MariaDB helper: an app's databases on the shared MariaDB, run as root
+# ============================================================================================================
+# With the admin kubeconfig (k8s_admin_access): for each name of k8s_mariadb_names, a login and a database
+# <name> on the shared MariaDB (mariadb-operator User, Database and Grant objects, with the login's password
+# in the Secret <name>-login, all in the shared MariaDB's namespace), and the Secret <name>-mariadb in the
+# app's namespace. The app's pods read MARIADB_HOST, MARIADB_PORT, MARIADB_DATABASE, MARIADB_USER and MARIADB_PASSWORD
+# from that Secret, and connect over TLS (the server and the login require it). The shared MariaDB is the cluster's
+# (k8s_config.mariadb: its namespace and the name of its MariaDB object); with a database to make and no such MariaDB,
+# the run fails before anything changes. The MariaDB twin of the PostgreSQL helper, k8s_postgres.
+#
+# The password of each login is made once and read back on the next runs, so a second run changes nothing. Everything
+# the helper makes carries the labels autobott-k8s/namespace=<namespace> and autobott-k8s/mariadb-database=<name> (the
+# PostgreSQL helper's carry autobott-k8s/database instead, so neither touches the other's): it deletes the objects of
+# its namespace that it no longer renders (a database the role dropped, or all of them with []), and never those of
+# another namespace. The database, the login and its grant stay in MariaDB with their data (cleanupPolicy: Skip), and
+# so does the login's password Secret: asked for again, the app gets its database and the same password back. A name
+# that another namespace's objects already hold fails the run (the names are the server's, one per database, whoever
+# asks).
+#
+# The name is taken as is. By convention an app uses its namespace as its name; a namespace that needs more than one
+# database adds a suffix itself (zitadel-stage, zitadel-prod).
+#
+# Inputs (defaults/main.yaml):
+#   k8s_mariadb_namespace   the app's namespace (required); it must exist, unless the list is empty
+#   k8s_mariadb_names       the names of the app's databases, e.g. [myapp]: each is the name of the login, the
+#                           database and the Secret <name>-mariadb; a DNS label of at most 63 characters (MariaDB
+#                           allows 64 for a database and 80 for a user; 63 is kept). []: none, the old ones' objects
+#                           are deleted (default)
+# Reads the shared cluster settings and admin login (vars/k8s.yaml).
+# Output:
+#   k8s_mariadb_logins      the logins as {name, login, password} (no_log: it holds the passwords)
+#
+# Usage, in an app role's block, after its namespace (k8s_namespace) and before its workload. On state: absent, import
+# it with [] after the namespace went (k8s_namespace absent first: its owner check refuses a namespace of another
+# role before this helper, which selects by label only, deletes anything), so that the login and database objects go
+# too (the data stays):
+#
+#   - name: The app's database on the shared MariaDB
+#     ansible.builtin.import_role:
+#       name: k8s_mariadb
+#     vars:
+#       k8s_mariadb_namespace: "{{ k8s_myapp_config.namespace }}"
+#       k8s_mariadb_names: "{{ ['myapp'] if k8s_myapp_config.state == 'present' else [] }}"
+#
+# Then the app's pods carry the label autobott-k8s/mariadb-client: "true" (the shared MariaDB's NetworkPolicy lets
+# them in) and read the Secret myapp-mariadb.
+
+- name: Fail if the inputs are not valid
+  ansible.builtin.assert:
+    that:
+      - k8s_mariadb_namespace is match('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\Z')
+      - k8s_mariadb_namespace != k8s_config.mariadb.namespace
+      - k8s_mariadb_names is sequence and k8s_mariadb_names is not string and k8s_mariadb_names is not mapping
+      - k8s_mariadb_names | map('string') | reject('match', '^[a-z0-9]([-a-z0-9]*[a-z0-9])?\Z') | list | length == 0
+      - k8s_mariadb_names | unique | length == k8s_mariadb_names | length
+      - k8s_mariadb_names | map('string') | map('length') | select('gt', 63) | list | length == 0
+    fail_msg: >-
+      k8s_mariadb_namespace must be the app's namespace, a DNS label other than the shared MariaDB's
+      ({{ k8s_config.mariadb.namespace }}) (got '{{ k8s_mariadb_namespace }}'), and k8s_mariadb_names a list of unique
+      names, each a DNS label (lowercase letters, digits and '-') of at most 63 characters (a Kubernetes name, under
+      MariaDB's limit of 64 for a database) (got {{ k8s_mariadb_names | to_json }}).
+    quiet: true
+
+- name: As root, the MariaDB databases of {{ k8s_mariadb_namespace }}
+  module_defaults:
+    group/kubernetes.core.k8s: "{{ k8s_admin_access }}"
+  vars:
+    k8s_mariadb_shared: "{{ k8s_config.mariadb }}"
+    # The objects of this namespace's databases, and only those
+    k8s_mariadb_selector:
+      - autobott-k8s/namespace={{ k8s_mariadb_namespace }}
+      - autobott-k8s/mariadb-database
+  block:
+    # ==========================================================================================================
+    # Checks, before anything changes
+    # ==========================================================================================================
+    - name: Find the shared MariaDB
+      when: k8s_mariadb_names | length > 0
+      kubernetes.core.k8s_info:
+        api_version: k8s.mariadb.com/v1alpha1
+        kind: MariaDB
+        namespace: "{{ k8s_mariadb_shared.namespace }}"
+        name: "{{ k8s_mariadb_shared.name }}"
+      register: k8s_mariadb_found_server
+
+    - name: Fail if the shared MariaDB isn't deployed
+      when: k8s_mariadb_names | length > 0
+      ansible.builtin.assert:
+        that:
+          - k8s_mariadb_found_server.resources | length > 0
+        fail_msg: >-
+          {{ k8s_mariadb_namespace }} asks for the database(s) {{ k8s_mariadb_names | join(', ') }}, but the shared
+          MariaDB {{ k8s_mariadb_shared.name }} doesn't exist in the namespace {{ k8s_mariadb_shared.namespace }}: deploy
+          it first (foundation/mariadb, run_role_k8s_mariadb: true, tag k8s-mariadb), or set k8s.mariadb in the
+          inventory to where it runs.
+        quiet: true
+
+    # A name is one login and database of the server: two namespaces can't both hold it
+    - name: Find the logins on the shared MariaDB
+      when: k8s_mariadb_names | length > 0
+      kubernetes.core.k8s_info:
+        api_version: k8s.mariadb.com/v1alpha1
+        kind: User
+        namespace: "{{ k8s_mariadb_shared.namespace }}"
+      register: k8s_mariadb_server_logins
+
+    - name: Fail if a login belongs to another namespace
+      when: k8s_mariadb_names | length > 0
+      ansible.builtin.assert:
+        that:
+          - k8s_mariadb_taken | length == 0
+        fail_msg: >-
+          The name(s) {{ k8s_mariadb_taken | join(', ') }} on the shared MariaDB belong to another namespace than
+          {{ k8s_mariadb_namespace }} (label autobott-k8s/namespace, in parentheses). Give the database another name.
+        quiet: true
+      vars:
+        k8s_mariadb_wanted: "{{ k8s_mariadb_names | map('string') | list }}"
+        # The wanted logins that exist with another namespace's label, or none: "<login> (<its namespace>)"
+        k8s_mariadb_taken: >-
+          {%- set ns = namespace(taken=[]) -%}
+          {%- for r in k8s_mariadb_server_logins.resources | default([]) if r.metadata.name in k8s_mariadb_wanted -%}
+          {%-   set owner = (r.metadata.labels | default({}, true))['autobott-k8s/namespace'] | default('') -%}
+          {%-   if owner != k8s_mariadb_namespace -%}
+          {%-     set ns.taken = ns.taken + [r.metadata.name ~ ' (' ~ (owner or 'no namespace label') ~ ')'] -%}
+          {%-   endif -%}
+          {%- endfor -%}
+          {{ ns.taken }}
+
+    # ==========================================================================================================
+    # Logins and their passwords
+    # ==========================================================================================================
+    # The password of each login is made once and kept in the Secret <login>-login next to the shared MariaDB: read
+    # back here, so a run changes nothing. no_log: the Secrets' data.
+    - name: Find the passwords of the logins
+      when: k8s_mariadb_names | length > 0
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: Secret
+        namespace: "{{ k8s_mariadb_shared.namespace }}"
+        label_selectors: "{{ k8s_mariadb_selector }}"
+      register: k8s_mariadb_login_secrets
+      no_log: true
+
+    # One login per database, named like it: its password from its Secret, or a new one. Letters and digits
+    # only, so that no app has to quote it in a connection string. Runs with [] too: no login of an earlier import
+    # stays in the fact.
+    - name: Set the logins of the databases
+      ansible.builtin.set_fact:
+        k8s_mariadb_logins: >-
+          {%- set ns = namespace(logins=[]) -%}
+          {%- for name in k8s_mariadb_names -%}
+          {%-   set login = name | string -%}
+          {%-   set found = k8s_mariadb_login_secrets.resources | default([])
+                            | selectattr('metadata.name', 'equalto', login ~ '-login') | list -%}
+          {%-   set password = (found | first).data.password | default('') | b64decode if found else '' -%}
+          {%-   if not password -%}
+          {%-     set password = lookup('ansible.builtin.password', '/dev/null', length=40,
+                                        chars=['ascii_letters', 'digits']) -%}
+          {%-   endif -%}
+          {%-   set ns.logins = ns.logins + [{'name': name, 'login': login, 'password': password}] -%}
+          {%- endfor -%}
+          {{ ns.logins }}
+      no_log: true
+
+    # The logins, databases and grants next to the shared MariaDB, and the database Secrets in the app's namespace
+    # (never the same namespace: checked above). In apply order: the passwords, the logins that read them, the
+    # databases, the grants that name both. no_log: the Secrets.
+    - name: Render the logins, databases, grants and database Secrets
+      ansible.builtin.set_fact:
+        k8s_mariadb_server_docs: >-
+          {{ query('ansible.builtin.template', 'secret.yaml.j2', 'user.yaml.j2', 'database.yaml.j2', 'grant.yaml.j2')
+             | map('ansible.builtin.from_yaml_all') | map('list') | flatten(levels=1) | select
+             | selectattr('metadata.namespace', 'equalto', k8s_mariadb_shared.namespace) | list }}
+        k8s_mariadb_secret_docs: >-
+          {{ query('ansible.builtin.template', 'secret.yaml.j2')
+             | map('ansible.builtin.from_yaml_all') | map('list') | flatten(levels=1) | select
+             | selectattr('metadata.namespace', 'equalto', k8s_mariadb_namespace) | list }}
+      no_log: true
+
+    # ==========================================================================================================
+    # Prune: what the role dropped
+    # ==========================================================================================================
+    # In the order of the deletes below: a grant before its database and login, a login before its password. A cluster
+    # without the operator has no such types, and finds none of them.
+    - name: Find the logins, databases, grants and Secrets of {{ k8s_mariadb_namespace }}
+      kubernetes.core.k8s_info:
+        api_version: "{{ item.api_version }}"
+        kind: "{{ item.kind }}"
+        namespace: "{{ item.namespace }}"
+        label_selectors: "{{ k8s_mariadb_selector }}"
+      loop:
+        - api_version: k8s.mariadb.com/v1alpha1
+          kind: Grant
+          namespace: "{{ k8s_mariadb_shared.namespace }}"
+        - api_version: k8s.mariadb.com/v1alpha1
+          kind: Database
+          namespace: "{{ k8s_mariadb_shared.namespace }}"
+        - api_version: k8s.mariadb.com/v1alpha1
+          kind: User
+          namespace: "{{ k8s_mariadb_shared.namespace }}"
+        - api_version: v1
+          kind: Secret
+          namespace: "{{ k8s_mariadb_shared.namespace }}"
+        - api_version: v1
+          kind: Secret
+          namespace: "{{ k8s_mariadb_namespace }}"
+      loop_control:
+        label: "{{ item.kind }} in {{ item.namespace }}"
+      register: k8s_mariadb_owned
+      no_log: "{{ item.kind == 'Secret' }}"
+
+    # Not the passwords (<login>-login next to the shared MariaDB): the login stays in MariaDB (Skip), and its password
+    # with it. A database asked for again then gets the same password, which its running app still has, instead of a
+    # new one that the operator would set under it.
+    - name: Find the logins, databases, grants and Secrets the role dropped
+      ansible.builtin.set_fact:
+        k8s_mariadb_stale: >-
+          {%- set ns = namespace(rendered=[], stale=[]) -%}
+          {%- for d in k8s_mariadb_server_docs + k8s_mariadb_secret_docs -%}
+          {%-   set ns.rendered = ns.rendered + [d.kind ~ '/' ~ d.metadata.namespace ~ '/' ~ d.metadata.name] -%}
+          {%- endfor -%}
+          {%- for r in k8s_mariadb_owned.results -%}
+          {%-   for i in r.resources | default([])
+                  if (r.item.kind ~ '/' ~ i.metadata.namespace ~ '/' ~ i.metadata.name) not in ns.rendered
+                  and not (r.item.kind == 'Secret' and i.metadata.namespace == k8s_mariadb_shared.namespace
+                           and i.metadata.name is match('.*-login\Z')) -%}
+          {%-     set ns.stale = ns.stale + [{'api_version': r.item.api_version, 'kind': r.item.kind,
+                                              'namespace': i.metadata.namespace, 'name': i.metadata.name}] -%}
+          {%-   endfor -%}
+          {%- endfor -%}
+          {{ ns.stale }}
+
+    # A grant, database or login deleted here stays in MariaDB with its data (Skip), only the operator stops keeping
+    # it. A database Secret deleted here: the app loses the database until the role asks for it again.
+    - name: Delete the logins, databases, grants and Secrets the role dropped
+      kubernetes.core.k8s:
+        api_version: "{{ item.api_version }}"
+        kind: "{{ item.kind }}"
+        namespace: "{{ item.namespace }}"
+        name: "{{ item.name }}"
+        state: absent
+        wait: true
+      loop: "{{ k8s_mariadb_stale }}"
+      loop_control:
+        label: "{{ item.kind }} {{ item.namespace }}/{{ item.name }}"
+
+    # ==========================================================================================================
+    # Apply
+    # ==========================================================================================================
+    # Retried: right after the operator's install its webhook, which checks every User, Database and Grant, may not
+    # answer yet. no_log: the Secrets.
+    - name: Apply the logins, databases and grants next to the shared MariaDB
+      kubernetes.core.k8s:
+        definition: "{{ item }}"
+        apply: true
+        server_side_apply:
+          field_manager: autobott-k8s
+          force_conflicts: true
+      loop: "{{ k8s_mariadb_server_docs }}"
+      loop_control:
+        label: "{{ item.kind }}/{{ item.metadata.name }}"
+      register: k8s_mariadb_applied_logins
+      until: k8s_mariadb_applied_logins is not failed
+      retries: 6
+      delay: 5
+      no_log: "{{ item.kind == 'Secret' }}"
+
+    # The operator makes the login, the database and the grant within seconds: 30 tries, 5 seconds apart. Not in check
+    # mode: a dry run creates nothing to wait for. A wait that runs out says what to look at.
+    - name: Wait until the operator has made the logins, databases and grants
+      when:
+        - not ansible_check_mode
+        - k8s_mariadb_server_docs | length > 0
+      block:
+        - name: Wait for each login, database and grant
+          kubernetes.core.k8s_info:
+            api_version: "{{ item.apiVersion }}"
+            kind: "{{ item.kind }}"
+            namespace: "{{ item.metadata.namespace }}"
+            name: "{{ item.metadata.name }}"
+          register: k8s_mariadb_made
+          until: >-
+            k8s_mariadb_made.resources | length > 0
+            and (k8s_mariadb_made.resources | first).status.conditions | default([])
+                | selectattr('type', 'equalto', 'Ready') | selectattr('status', 'equalto', 'True') | list | length > 0
+          retries: 30
+          delay: 5
+          loop: "{{ k8s_mariadb_server_docs | rejectattr('kind', 'equalto', 'Secret') | list }}"
+          loop_control:
+            label: "{{ item.kind }}/{{ item.metadata.name }}"
+      rescue:
+        - name: Fail if a login, a database or a grant wasn't made
+          ansible.builtin.fail:
+            msg: >-
+              The mariadb-operator did not make a login, a database or a grant of {{ k8s_mariadb_namespace }} in time:
+              look at their status (kubectl get users.k8s.mariadb.com,databases.k8s.mariadb.com,grants.k8s.mariadb.com
+              -n {{ k8s_mariadb_shared.namespace }} -l autobott-k8s/namespace={{ k8s_mariadb_namespace }} -o wide)
+              and at the operator's log. Last result: {{ ansible_failed_result.msg | default('none') }}
+
+    # After the logins and databases they point to, before the app: it finds its Secret when it starts
+    - name: Apply the database Secrets
+      kubernetes.core.k8s:
+        definition: "{{ item }}"
+        apply: true
+        server_side_apply:
+          field_manager: autobott-k8s
+          force_conflicts: true
+      loop: "{{ k8s_mariadb_secret_docs }}"
+      loop_control:
+        label: "{{ item.kind }} {{ item.metadata.namespace }}/{{ item.metadata.name }}"
+      no_log: true

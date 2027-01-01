@@ -1,0 +1,30 @@
+{% set mariadb = k8s_config.mariadb %}
+{% for login in k8s_mariadb_logins %}
+---
+# The login of the database {{ k8s_mariadb_namespace }}/{{ login.name }} on the shared MariaDB, made and kept by the
+# operator, with the password of the Secret <login>-login next to it (secret.yaml.j2). From any host of the cluster
+# network, over TLS only; no connection limit (the operator's default is 10), like the logins of the shared PostgreSQL.
+# Its rights come from its Grant (grant.yaml.j2). Skip: deleting this object (the role dropped the database, or went
+# absent) leaves the login in MariaDB.
+apiVersion: k8s.mariadb.com/v1alpha1
+kind: User
+metadata:
+  name: {{ login.login }}
+  namespace: {{ mariadb.namespace }}
+  labels:
+    app.kubernetes.io/managed-by: autobott-k8s
+    autobott-k8s/namespace: {{ k8s_mariadb_namespace }}
+    autobott-k8s/mariadb-database: {{ login.name }}
+spec:
+  mariaDbRef:
+    name: {{ mariadb.name }}
+  name: {{ login.login }}
+  host: "%"
+  passwordSecretKeyRef:
+    name: {{ login.login }}-login
+    key: password
+  require:
+    ssl: true
+  maxUserConnections: 0
+  cleanupPolicy: Skip
+{% endfor %}

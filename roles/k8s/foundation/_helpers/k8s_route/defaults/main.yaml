@@ -1,0 +1,23 @@
+---
+# ============================================================================================================
+# Route helper: inputs, set in the vars of the import (see the header of tasks/main.yaml)
+# ============================================================================================================
+# Not inventory settings: the importing role takes them from its own settings. The ingress controller, the single
+# sign-on and the certificate issuer are the cluster's (k8s_config.ingress, k8s_config.sso, k8s_config.tls).
+
+# The app's namespace (required): its Ingresses and its wildcard Certificate go there
+k8s_route_namespace: ""
+
+# The role that owns the routes, a literal role name (e.g. myapp; not role_name, which inside the helper is the
+# helper's own name), required: every Ingress and Certificate the helper makes carries the label
+# autobott-k8s/owner=<owner>, and those of the namespace that it no longer renders are deleted
+k8s_route_owner: ""
+
+# The app's routes, a list (the fields of a route: tasks/main.yaml). []: none, and the Ingresses of the earlier runs
+# are deleted
+k8s_route_list: []
+
+# The domain of the app's wildcard certificate, e.g. example.com: one Certificate named wildcard for *.example.com in
+# the namespace, whose Secret wildcard-certificate the routes with tls: wildcard name. "": none (an earlier one is
+# deleted)
+k8s_route_tls_wildcard: ""

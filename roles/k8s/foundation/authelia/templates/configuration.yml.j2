@@ -1,0 +1,81 @@
+{% set config = k8s_authelia_config %}
+{#
+  Authelia's configuration file, embedded in the ConfigMap. Adapted from autobott's bare-OS role
+  (roles/web-base/authelia/templates/config.yaml). No secrets here: Authelia reads them from the files that the
+  AUTHELIA_*_FILE variables of the Deployment name. Values from the settings go through to_json: a JSON string is
+  a quoted YAML string (a domain like *.example.com would be a YAML alias otherwise).
+#}
+---
+theme: auto
+
+server:
+  address: tcp://:9091/
+  # Else Authelia writes /app/.healthcheck.env at start, for the image's Docker healthcheck, and the read-only root
+  # filesystem refuses it. The readiness probe asks /api/health instead.
+  disable_healthcheck: true
+
+log:
+  level: {{ config.log_level | to_json }}
+  format: json
+
+totp:
+  issuer: {{ config.totp_issuer | to_json }}
+
+storage:
+  local:
+    path: /data/db.sqlite3
+
+identity_validation:
+  elevated_session:
+    require_second_factor: false
+    skip_second_factor: true
+
+# The first rule that matches a request applies; a request that no rule matches is refused
+access_control:
+  default_policy: deny
+  rules:
+{% for rule in config.rules %}
+    - domain: {{ ([rule.domain] if rule.domain is string else rule.domain) | to_json }}
+      policy: {{ rule.policy | to_json }}
+{%   if rule.groups | default([]) %}
+      subject: {{ rule.groups | map('regex_replace', '^', 'group:') | list | to_json }}
+{%   endif %}
+{%   if rule.resources | default([]) %}
+      resources: {{ rule.resources | to_json }}
+{%   endif %}
+{% endfor %}
+
+session:
+  inactivity: {{ config.timeout.inactivity | to_json }}
+  expiration: {{ config.timeout.expiration | to_json }}
+  remember_me: {{ config.timeout.remember_me | to_json }}
+  cookies:
+{% for cookie in config.cookies %}
+    - name: {{ cookie.name | default('authelia_session') | to_json }}
+      domain: {{ cookie.domain | to_json }}
+      authelia_url: {{ cookie.authelia_url | to_json }}
+{% endfor %}
+
+# The users come from the inventory: no password reset or change in Authelia
+authentication_backend:
+  password_reset:
+    disable: true
+  password_change:
+    disable: true
+  file:
+    path: /config/users_database.yml
+    # A changed users file restarts the pod (checksum/config)
+    watch: false
+
+notifier:
+{% if config.smtp.address %}
+  smtp:
+    address: {{ config.smtp.address | to_json }}
+    timeout: {{ config.smtp.timeout | to_json }}
+    username: {{ config.smtp.username | to_json }}
+    sender: {{ config.smtp.sender | to_json }}
+    identifier: {{ config.smtp.identifier | to_json }}
+{% else %}
+  filesystem:
+    filename: /data/notification.txt
+{% endif %}

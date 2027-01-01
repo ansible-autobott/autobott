@@ -1,0 +1,18 @@
+{% set admin = k8s_zitadel_config.first_instance.admin %}
+# The first instance: Zitadel creates it when it starts on an empty database, and ignores this file afterwards. In the
+# Secret zitadel: it holds the first admin's password.
+FirstInstance:
+  Org:
+    Name: {{ k8s_zitadel_config.first_instance.org_name | string | to_json }}
+    Human:
+      UserName: {{ admin.username | string | to_json }}
+      FirstName: {{ admin.first_name | string | to_json }}
+      LastName: {{ admin.last_name | string | to_json }}
+{% if admin.email | default('', true) %}
+      Email:
+        Address: {{ admin.email | string | to_json }}
+        Verified: true
+{% endif %}
+      Password: {{ admin.password | string | to_json }}
+      # It comes from the inventory: no new password on the first login
+      PasswordChangeRequired: false

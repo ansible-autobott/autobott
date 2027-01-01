@@ -1,0 +1,62 @@
+{% set config = k8s_mariadb_config %}
+---
+# One MariaDB for every app that keeps its data here, without replicas: on a single node a replica would only cost
+# memory. Each app role makes a login and a database of its own on it (the MariaDB helper, k8s_mariadb).
+apiVersion: k8s.mariadb.com/v1alpha1
+kind: MariaDB
+metadata:
+  name: {{ k8s_config.mariadb.name }}
+spec:
+  replicas: 1
+  image: docker.io/library/mariadb:{{ config.version }}
+  port: 3306
+  # The image's entrypoint runs mariadb-upgrade at every start (a no-op without a new version), so a new major version
+  # (k8s_mariadb.version) migrates the system tables when the pod rolls
+  updateStrategy:
+    mariadbAutoUpgradeEnabled: true
+  # The operator logs in as root to make the apps' logins and databases: a password it makes once, in this Secret
+  rootPasswordSecretKeyRef:
+    name: {{ k8s_config.mariadb.name }}-root
+    key: password
+    generate: true
+  # Without fsGroup: with it, the kubelet would chown and chmod data_dir at every start, against the uid:gid that root
+  # keeps it in. MariaDB runs as data_dir's owner instead, like the shared PostgreSQL.
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: {{ config.uid }}
+    runAsGroup: {{ config.gid }}
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    runAsNonRoot: true
+    runAsUser: {{ config.uid }}
+    runAsGroup: {{ config.gid }}
+    capabilities:
+      drop:
+        - ALL
+  # The operator names the data claim storage-<name>-0: it binds the PersistentVolume that root reserved for it on
+  # data_dir (its claimRef). A local volume can't grow, and doesn't limit the space either.
+  storage:
+    size: 1Gi
+    resizeInUseVolumes: false
+    volumeClaimTemplate:
+      accessModes:
+        - ReadWriteOnce
+      storageClassName: ""
+      resources:
+        requests:
+          storage: 1Gi
+  # Only connections over TLS, with a certificate and a CA that the operator makes and renews itself. Every login the
+  # MariaDB helper makes requires TLS too.
+  tls:
+    enabled: true
+    required: true
+{% if config.my_cnf | length > 0 %}
+  myCnf: |
+    [mariadb]
+{% for key, value in config.my_cnf.items() %}
+    {{ key }}={{ value }}
+{% endfor %}
+{% endif %}
+  resources: {{ config.resources | to_json }}

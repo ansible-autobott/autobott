@@ -1,0 +1,46 @@
+{% set config = k8s_certmanager_config %}
+{#
+  The cluster's ClusterIssuers, one document each: selfsigned always; letsencrypt-staging and letsencrypt-production
+  only with letsencrypt.email set (the role then requires the token too). The routes use the one that the cluster
+  setting k8s.tls.issuer names. One issuer per CA, each with a name of its own: switching k8s.tls.issuer changes the
+  name on the routes, and cert-manager then issues their certificates again by itself.
+#}
+---
+# Every certificate signs itself: no account, no DNS provider, no secret
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: selfsigned
+  labels:
+    app.kubernetes.io/managed-by: autobott-k8s
+spec:
+  selfSigned: {}
+{% if k8s_certmanager_letsencrypt %}
+{%   for name, server in k8s_certmanager_acme_servers.items() %}
+---
+# Let's Encrypt {{ name | regex_replace('^letsencrypt-', '') }}, with the DNS-01 challenge on Cloudflare
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: {{ name }}
+  labels:
+    app.kubernetes.io/managed-by: autobott-k8s
+spec:
+  acme:
+    email: {{ config.letsencrypt.email | to_json }}
+    server: {{ server }}
+    # The ACME account's key, made by cert-manager on the first run, in its own namespace: one account per server
+    privateKeySecretRef:
+      name: {{ name }}-account-key
+    solvers:
+      - dns01:
+          cloudflare:
+            apiTokenSecretRef:
+              name: {{ k8s_certmanager_token_secret }}
+              key: api-token
+{%     if config.letsencrypt.zones | length > 0 %}
+        selector:
+          dnsZones: {{ config.letsencrypt.zones | to_json }}
+{%     endif %}
+{%   endfor %}
+{% endif %}

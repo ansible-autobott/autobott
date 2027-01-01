@@ -1,0 +1,125 @@
+---
+# ============================================================================================================
+# Authelia Role Defaults
+# ============================================================================================================
+# The cluster's Authelia: single sign-on for the apps behind it, one instance per cluster. It makes its own namespace
+# and its portal's route, and with Traefik (k8s.sso.controller) the forwardAuth Middleware that the Ingresses of the
+# routes with sso: true name (the route helper, k8s_route, writes them). Its database stays in a host directory that
+# root turns into a PersistentVolume reserved for the namespace (the volumes helper, k8s_volumes). See About.md.
+#
+# Every variable starts with k8s_: this repo reads the same inventory as autobott, whose authelia role uses
+# run_role_authelia and authelia for its bare-OS install on the same hosts.
+
+# Role execution control
+run_role_k8s_authelia: false
+
+# User configuration override (will be merged with k8s_authelia_defaults)
+k8s_authelia: {}
+
+# Default configuration structure
+k8s_authelia_defaults:
+  # The namespace Authelia deploys into: the role makes it and claims it (the namespace helper, k8s_namespace). With
+  # Traefik it must be the namespace of the Middleware in the cluster settings (k8s.sso.traefik.namespace, which also
+  # names it): the role fails otherwise.
+  namespace: authelia
+
+  # present, or absent to delete the namespace with Authelia, the Middleware and the portal's route in it (data_dir
+  # stays). Removed, requests to the protected apps never reach the app (autobott's host-less catch-all answers), and
+  # their roles fail while their routes say sso: true.
+  state: present
+
+  # ghcr.io/authelia/authelia image tag
+  version: 4.39.28
+
+  # User and group Authelia runs as, the owner of data_dir
+  uid: 568
+  gid: 568
+
+  # Mounted on /data: Authelia's SQLite database (TOTP registrations, ...) and the notification file. Root creates
+  # it, owned by uid:gid, mode 0750.
+  data_dir: /var/lib/autobott-k8s/authelia
+
+  # Required, in the inventory secrets (generate each with: openssl rand -hex 32)
+  secrets:
+    # Secret of the session cookies
+    session: ""
+    # Encryption key of the database, at least 20 characters. Keep it: Authelia doesn't start on a database
+    # encrypted with another key.
+    storage_encryption_key: ""
+
+  # Users, at least one; the passwords go in the inventory secrets. The role hashes them with bcrypt, with a salt
+  # that stays the same between runs: the users file only changes, and Authelia only restarts, when a user changes.
+  #   - username: alice
+  #     password: "..."              required
+  #     email: alice@example.com     required
+  #     displayname: Alice           default: the username
+  #     groups: [admins]             default: []
+  #     disabled: false              default: false
+  #     salt: "..."                  bcrypt salt, 22 characters of ./A-Za-z0-9. Empty or left out: derived from the
+  #                                  username and secrets.session
+  users: []
+
+  # Session cookies, at least one: one per domain the protected apps answer under. authelia_url is the portal:
+  # https, on the cookie's domain or a host under it; the portal's route answers on the hosts of every authelia_url.
+  # Give the port when browsers reach HTTPS on another one (the vagrant VM: https://auth.k3s.localhost:8446). The domain
+  # needs a dot: Authelia refuses one without. The default fits the vagrant VM (*.localhost works without DNS): set
+  # your own on a real host.
+  cookies:
+    - name: authelia_session
+      domain: k3s.localhost
+      authelia_url: https://auth.k3s.localhost
+
+  # Access rules, at least one. The first that matches a request applies; a request that no rule matches is refused
+  # (default_policy: deny). A rule:
+  #   - domain: "*.example.com"        a host pattern, or a list of them
+  #     policy: one_factor             bypass, one_factor, two_factor or deny
+  #     groups: [admins]               optional: only the users of one of these groups
+  #     resources: ["^/admin/.*$"]     optional: only the paths that match one of these regexes
+  # The default fits the vagrant VM's cookie domain: set your own with the cookies.
+  rules:
+    - domain: "*.k3s.localhost"
+      policy: one_factor
+
+  timeout:
+    # Inactivity after which the session ends
+    inactivity: 10m
+    # Lifetime of the session cookie
+    expiration: 1h
+    # Lifetime of the session cookie with "remember me"
+    remember_me: 1M
+
+  # Issuer shown in the TOTP apps
+  totp_issuer: Authelia
+
+  # Notifications (e.g. the codes to register a TOTP device) go to this SMTP server. address empty: they go to
+  # notification.txt in data_dir.
+  smtp:
+    # submission://, submissions:// or smtp://host:port, see https://www.authelia.com/configuration/notifications/smtp/
+    address: ""
+    timeout: 5s
+    username: ""
+    # in the inventory secrets
+    password: ""
+    # the SMTP server must accept this sender
+    sender: "Authelia <admin@example.com>"
+    identifier: localhost
+
+  # trace, debug, info, warn or error
+  log_level: info
+
+  # The portal's route (the route helper, k8s_route): its hosts are those of the cookies' authelia_url, over HTTPS
+  # only, never behind the single sign-on (it is the sign-on).
+  route:
+    # TLS certificate: host (one from the cluster's issuer, k8s.tls.issuer, for the portal's hosts) or "off" (in
+    # quotes: the ingress controller's default certificate)
+    tls: host
+    # Listed on the front page, with this title
+    link: true
+    title: Authelia
+
+  resources:
+    requests:
+      cpu: 10m
+      memory: 64Mi
+    limits:
+      memory: 256Mi

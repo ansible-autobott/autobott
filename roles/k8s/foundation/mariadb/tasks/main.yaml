@@ -1,0 +1,197 @@
+---
+# ============================================================================================================
+# Shared MariaDB Role
+# ============================================================================================================
+# One MariaDB for every app that keeps its data there, a MariaDB object of the mariadb-operator (core/mariadb_operator,
+# before this role). All of it as root with the admin kubeconfig (k8s_admin_access). The role makes its namespace itself
+# (the namespace helper), and with state: absent deletes it. Every check comes first, before anything changes. The
+# apps' logins and databases are made by the app roles with the MariaDB helper (k8s_mariadb), as operator objects next
+# to the server. The namespace and the server's name are the cluster settings k8s.mariadb. The MariaDB twin of
+# foundation/postgres. See About.md.
+
+- name: Main mariadb deployment
+  tags:
+    - k8s-mariadb
+    - k8s_mariadb
+  when: run_role_k8s_mariadb | bool
+  block:
+    - name: Set merged mariadb configuration
+      ansible.builtin.set_fact:
+        k8s_mariadb_config: "{{ k8s_mariadb_defaults | combine(k8s_mariadb, recursive=true) }}"
+
+    # The namespace and the server's name are cluster settings (k8s.mariadb), which the MariaDB helper reads too; the
+    # operator derives longer names from the server's (the data claim storage-<name>-0, its Secrets).
+    - name: Fail if a setting is not valid
+      ansible.builtin.assert:
+        that:
+          - k8s_mariadb_config.state in ['present', 'absent']
+          - k8s_config.mariadb.namespace | string is match(k8s_mariadb_name_pattern)
+          - k8s_config.mariadb.name | string is match(k8s_mariadb_name_pattern)
+          - k8s_mariadb_config.version | default('', true) | string | length > 0
+          - k8s_mariadb_config.uid | string is match('^[0-9]+\\Z')
+          - k8s_mariadb_config.gid | string is match('^[0-9]+\\Z')
+          - k8s_mariadb_config.data_dir | string is match('/')
+          - k8s_mariadb_config.my_cnf is mapping
+          - k8s_config.mariadb_operator.namespace | default('', true) | string | length > 0
+        fail_msg: >-
+          Check the shared MariaDB's settings: k8s_mariadb.state is present or absent; k8s.mariadb.namespace and
+          k8s.mariadb.name are lowercase names of up to 50 letters, digits and '-'; k8s_mariadb.version is an image
+          tag; uid and gid are numbers; data_dir is an absolute path; my_cnf is a mapping;
+          k8s.mariadb_operator.namespace (the mariadb-operator's) is set.
+        quiet: true
+      vars:
+        k8s_mariadb_name_pattern: '^(?=.{1,50}\Z)[a-z0-9]([-a-z0-9]*[a-z0-9])?\Z'
+
+    # Removing the MariaDB deletes its namespace with everything in it: not while an app still has a database on it (a
+    # Database object of the operator next to the server, made for an app by the MariaDB helper). Any Database counts,
+    # whatever its labels. The data of the databases stays in data_dir, which then keeps the MariaDB from being
+    # deployed again (the check below). A cluster without the operator has no Database type, and finds nothing.
+    - name: Find the apps' databases on the shared MariaDB
+      when: k8s_mariadb_config.state == 'absent'
+      module_defaults:
+        group/kubernetes.core.k8s: "{{ k8s_admin_access }}"
+      kubernetes.core.k8s_info:
+        api_version: k8s.mariadb.com/v1alpha1
+        kind: Database
+        namespace: "{{ k8s_config.mariadb.namespace }}"
+      register: k8s_mariadb_databases
+
+    # This role runs before the apps, which delete those objects: taking the databases off in the same run would come
+    # too late
+    - name: Fail if apps still have a database on the shared MariaDB
+      when: k8s_mariadb_config.state == 'absent'
+      ansible.builtin.assert:
+        that:
+          - k8s_mariadb_databases.resources | length == 0
+        fail_msg: >-
+          k8s_mariadb.state is absent, but apps still have a database on the shared MariaDB:
+          {{ k8s_mariadb_databases.resources | map(attribute='metadata.name') | join(', ') }}. Remove those apps
+          first (state: absent on the app role, which deletes its database objects; the data stays), in an earlier
+          run, then remove the shared MariaDB.
+        quiet: true
+
+    # A new MariaDB on a data_dir that already holds MariaDB's data (after a k3s reset, on a reinstalled host, or
+    # deployed again after state: absent): the operator would make a new root password, which the old data doesn't
+    # know, and never get in to make the apps' logins. Refused instead, before anything changes: the data stays where
+    # it is. A cluster without the operator finds no MariaDB either.
+    - name: Find the shared MariaDB and the data it would start on
+      when: k8s_mariadb_config.state == 'present'
+      block:
+        # The operator is core/mariadb_operator's: without its resource types the MariaDB below can't be applied
+        - name: Find the operator's MariaDB type
+          module_defaults:
+            group/kubernetes.core.k8s: "{{ k8s_admin_access }}"
+          kubernetes.core.k8s_info:
+            api_version: apiextensions.k8s.io/v1
+            kind: CustomResourceDefinition
+            name: mariadbs.k8s.mariadb.com
+          register: k8s_mariadb_crd
+
+        - name: Fail if the mariadb-operator isn't installed
+          ansible.builtin.assert:
+            that:
+              - k8s_mariadb_crd.resources | length > 0
+            fail_msg: >-
+              The shared MariaDB runs on the mariadb-operator, which isn't installed: deploy it first
+              (core/mariadb_operator, run_role_k8s_mariadb_operator: true, tag k8s-mariadb-operator).
+            quiet: true
+
+        - name: Find the shared MariaDB
+          module_defaults:
+            group/kubernetes.core.k8s: "{{ k8s_admin_access }}"
+          kubernetes.core.k8s_info:
+            api_version: k8s.mariadb.com/v1alpha1
+            kind: MariaDB
+            namespace: "{{ k8s_config.mariadb.namespace }}"
+            name: "{{ k8s_config.mariadb.name }}"
+          register: k8s_mariadb_server
+
+        # mysql/: the system database, which MariaDB makes when it initializes data_dir
+        - name: Find MariaDB's data in data_dir
+          ansible.builtin.stat:
+            path: "{{ k8s_mariadb_config.data_dir }}/mysql"
+          register: k8s_mariadb_datadir
+
+        - name: Fail if a new MariaDB would start over data that's already there
+          ansible.builtin.assert:
+            that:
+              - k8s_mariadb_server.resources | length > 0 or not k8s_mariadb_datadir.stat.exists
+            fail_msg: >-
+              {{ k8s_mariadb_config.data_dir }} holds the data of an earlier shared MariaDB, but its MariaDB
+              {{ k8s_config.mariadb.namespace }}/{{ k8s_config.mariadb.name }} doesn't exist (a k3s reset, a
+              reinstalled host, or state: absent before): the operator would make a root password that data doesn't
+              know. Bring the data back by hand (see About.md), or move it out of data_dir to start empty.
+            quiet: true
+
+    # The helper's checks come before it changes anything. absent deletes the namespace with the MariaDB and its
+    # Secrets, then its PersistentVolume; data_dir and the operator stay. The owner label (autobott-k8s/owner=mariadb)
+    # keeps every app role out of it.
+    - name: The shared MariaDB's namespace
+      ansible.builtin.import_role:
+        name: k8s_namespace
+      vars:
+        k8s_namespace_name: "{{ k8s_config.mariadb.namespace }}"
+        k8s_namespace_state: "{{ k8s_mariadb_config.state }}"
+        k8s_namespace_pod_security: restricted
+        k8s_namespace_owner: mariadb
+        k8s_namespace_reserved:
+          - "{{ k8s_config.mariadb_operator.namespace }}"
+
+    # The claim that the operator creates for the server (its StatefulSet's claim storage-<name>-0), as a local
+    # PersistentVolume reserved for it. 0750: MariaDB's own data directories are 0700 inside it.
+    - name: The shared MariaDB's data directory as a PersistentVolume
+      when: k8s_mariadb_config.state == 'present'
+      ansible.builtin.import_role:
+        name: k8s_volumes
+      vars:
+        k8s_volumes_namespace: "{{ k8s_config.mariadb.namespace }}"
+        k8s_volumes_list:
+          - name: storage-{{ k8s_config.mariadb.name }}-0
+            path: "{{ k8s_mariadb_config.data_dir }}"
+            owner: "{{ k8s_mariadb_config.uid }}"
+            group: "{{ k8s_mariadb_config.gid }}"
+            mode: "0750"
+
+    # One template per resource kind, the NetworkPolicies first, so no other pod ever reaches MariaDB. Retried: right
+    # after its install the operator's webhook, which checks every MariaDB, may not answer yet.
+    - name: Deploy the shared MariaDB as root
+      when: k8s_mariadb_config.state == 'present'
+      module_defaults:
+        group/kubernetes.core.k8s: "{{ k8s_admin_access }}"
+      block:
+        - name: Apply the shared MariaDB's manifests
+          kubernetes.core.k8s:
+            namespace: "{{ k8s_config.mariadb.namespace }}"
+            definition: "{{ item }}"
+            apply: true
+            server_side_apply:
+              field_manager: autobott-k8s
+              force_conflicts: true
+          loop: >-
+            {{ query('ansible.builtin.template', *k8s_mariadb_manifests)
+               | map('ansible.builtin.from_yaml_all') | map('list') | flatten(levels=1) }}
+          loop_control:
+            label: "{{ item.kind }}/{{ item.metadata.name }}"
+          register: k8s_mariadb_applied
+          until: k8s_mariadb_applied is not failed
+          retries: 6
+          delay: 5
+          vars:
+            k8s_mariadb_manifests:
+              - netpol.yaml.j2
+              - mariadb.yaml.j2
+
+        # The first start pulls the image and initializes the data directory. Not in check mode: a dry run creates
+        # nothing to wait for.
+        - name: Wait until the shared MariaDB is ready
+          when: not ansible_check_mode
+          kubernetes.core.k8s_info:
+            api_version: k8s.mariadb.com/v1alpha1
+            kind: MariaDB
+            namespace: "{{ k8s_config.mariadb.namespace }}"
+            name: "{{ k8s_config.mariadb.name }}"
+            wait: true
+            wait_condition:
+              type: Ready
+              status: "True"
+            wait_timeout: 600

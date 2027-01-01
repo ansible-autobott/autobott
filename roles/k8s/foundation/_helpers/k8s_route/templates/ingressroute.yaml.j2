@@ -1,0 +1,56 @@
+{#
+  The Traefik IngressRoutes of the redirect routes (k8s_route_routes with a redirect, checked by tasks/main.yaml): no
+  backend, Traefik's own noop service answers after the Middleware <name>-redirect (middleware.yaml.j2) has turned the
+  request into the redirect. An Ingress can't name that service, hence an IngressRoute. One <name> on websecure, with
+  the route's certificate (tls: host, from certificate.yaml.j2: its Secret <name>-redirect-tls; wildcard: the
+  namespace's wildcard Secret; off: Traefik's default certificate), and unless https_only, <name>-http on web. No
+  namespace: the apply task sets it.
+#}
+{% for route in k8s_route_routes if route.redirect %}
+{% set labels = {'app.kubernetes.io/managed-by': 'autobott-k8s', 'autobott-k8s/owner': k8s_route_owner,
+                 'autobott-k8s/route': route.name} %}
+{% set match = route.hosts | map('regex_replace', '^(.*)$', 'Host(`\\1`)') | join(' || ') %}
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: {{ route.name }}
+  labels: {{ labels | to_json }}
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    - kind: Rule
+      match: {{ match | to_json }}
+      middlewares:
+        - name: {{ route.name }}-redirect
+      services:
+        - name: noop@internal
+          kind: TraefikService
+  tls:
+{% if route.tls == 'off' %}
+    {}
+{% else %}
+    secretName: {{ (route.name ~ '-redirect-tls') if route.tls == 'host' else k8s_route_wildcard_secret }}
+{% endif %}
+{% if not route.https_only %}
+---
+# Plain HTTP: the same redirect, without TLS
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: {{ route.name }}-http
+  labels: {{ labels | to_json }}
+spec:
+  entryPoints:
+    - web
+  routes:
+    - kind: Rule
+      match: {{ match | to_json }}
+      middlewares:
+        - name: {{ route.name }}-redirect
+      services:
+        - name: noop@internal
+          kind: TraefikService
+{% endif %}
+{% endfor %}

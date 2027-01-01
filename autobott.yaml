@@ -115,6 +115,102 @@
     - k8s/k3s
 
 #============================================================================================================
+# Kubernetes apps
+#============================================================================================================
+# Every role deploys to the Kubernetes cluster that already runs on the host (the k3s role of the play above):
+# Ansible connects to the host over SSH and talks to the cluster API from there, because the API is not reachable
+# from outside. A separate play, after the k3s one: its preflight must not run before k3s is installed. See
+# roles/k8s/About.md.
+#
+# The settings every role reads (the cluster settings and the admin login) are in vars/k8s.yaml, loaded below; the
+# inventory overrides them through k8s. A value that two roles, or a role and the helpers, both need is a cluster
+# setting there (k8s.cnpg, k8s.postgres, k8s.mariadb_operator, k8s.mariadb, k8s.sso, k8s.tls): the playbook passes no
+# data between roles.
+#
+# Every app role is self-contained: from its own settings it makes its namespace (k8s_namespace, claimed for the
+# role), its host directories (k8s_volumes), its login and database on the shared PostgreSQL (k8s_postgres) or MariaDB
+# (k8s_mariadb) and its routes with their certificates and single sign-on (k8s_route), the helpers of
+# roles/k8s/foundation/_helpers, imported by their bare names. Each one runs alone by its tag (k8s-<role>).
+#
+# No facts: a host with no Kubernetes role enabled is never contacted.
+- hosts:
+    - k8s_clusters
+  become: true
+  gather_facts: false
+  vars_files:
+    - vars/k8s.yaml
+
+  # Fail fast, before any role, when the host can't deploy: no admin kubeconfig, no kubernetes Python library (both
+  # from the k3s role), or no cluster answering behind the kubeconfig (not installed, or not running). Any cluster
+  # passes, not only k3s. Runs with every tag, and only on the hosts with a run_role_k8s_* role on, so a host with none
+  # is still never contacted.
+  pre_tasks:
+    - name: Check that the host can deploy to its cluster
+      tags: [always]
+      when: >-
+        query('ansible.builtin.vars', *query('ansible.builtin.varnames', '^run_role_k8s_'))
+        | map('bool') | select | list | length > 0
+      module_defaults:
+        group/kubernetes.core.k8s: "{{ k8s_admin_access }}"
+      block:
+        - name: Find the admin kubeconfig
+          ansible.builtin.stat:
+            path: "{{ k8s_config.admin_kubeconfig }}"
+          register: k8s_preflight_kubeconfig
+
+        - name: Fail if there is no Kubernetes cluster on this host
+          ansible.builtin.assert:
+            that:
+              - k8s_preflight_kubeconfig.stat.exists
+            fail_msg: >-
+              {{ k8s_config.admin_kubeconfig }} not found: the Kubernetes roles deploy to a cluster that already runs on
+              the host. Install it first (run_role_k3s: true, tag k3s), or point k8s.admin_kubeconfig at it.
+            quiet: true
+
+        - name: Reach the cluster API
+          kubernetes.core.k8s_cluster_info:
+          register: k8s_preflight_cluster
+          failed_when: false
+
+        # The kubeconfig alone proves nothing: it stays after a cluster is removed, and names a server that may be down
+        - name: Fail if no cluster answers
+          ansible.builtin.assert:
+            that:
+              - k8s_preflight_cluster.version is defined
+            fail_msg: >-
+              {{ "The kubernetes Python library is missing on the host: run the k3s role on it (tag k3s),
+              which installs python3-kubernetes (Debian 13)."
+              if 'kubernetes' in (k8s_preflight_cluster.msg | default(''))
+              and 'Python library' in (k8s_preflight_cluster.msg | default(''))
+              else 'No Kubernetes cluster answers at the API server of ' ~ k8s_config.admin_kubeconfig
+              ~ ': the cluster is not installed or not running. ' ~ (k8s_preflight_cluster.msg | default('')) }}
+            quiet: true
+
+  roles:
+    # ===============  Core  =============== #
+    # cluster-wide software that other roles build on, installed by root: cert-manager and the ClusterIssuer that signs
+    # the certificates of the routes
+    - k8s/core/certmanager
+    # the CloudNativePG operator, which runs the shared PostgreSQL and makes the apps' logins and databases on it
+    - k8s/core/cnpg
+    # the mariadb-operator, which runs the shared MariaDB and makes the apps' logins and databases on it: after
+    # k8s/core/certmanager, which signs its webhook's certificate
+    - k8s/core/mariadb_operator
+
+    # ===============  Foundation  =============== #
+    # one CloudNativePG cluster for every app, in a namespace it makes itself: after k8s/core/cnpg, before the apps that
+    # keep their data in it
+    - k8s/foundation/postgres
+    # one MariaDB of the mariadb-operator for every app, in a namespace it makes itself: after
+    # k8s/core/mariadb_operator, before the apps that keep their data in it
+    - k8s/foundation/mariadb
+    # single sign-on (Authelia, and the forwardAuth Middleware that the routes with sso: true name): before the apps
+    # that sit behind it
+    - k8s/foundation/authelia
+    # identity provider (OIDC, SAML) with its own login, for the apps that sign in with it
+    - k8s/foundation/zitadel
+
+#============================================================================================================
 # Linux Desktop
 #============================================================================================================
 

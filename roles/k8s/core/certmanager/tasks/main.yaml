@@ -1,0 +1,255 @@
+---
+# ============================================================================================================
+# cert-manager Role
+# ============================================================================================================
+# cert-manager, installed from its release manifest. All of it as root with the admin kubeconfig (k8s_admin_access): it
+# is cluster-wide (resource types, ClusterIssuers, webhooks) and no app lives in its namespace. Then the ClusterIssuers
+# that sign the apps' certificates: selfsigned always, and letsencrypt-staging and letsencrypt-production (Cloudflare
+# DNS-01) with letsencrypt.email set. The routes use the one the cluster setting k8s.tls.issuer names. The roles that
+# ask for certificates come after this one. See About.md.
+
+- name: Main cert-manager deployment
+  tags:
+    - k8s-certmanager
+    - k8s_certmanager
+  when: run_role_k8s_certmanager | bool
+  module_defaults:
+    group/kubernetes.core.k8s: "{{ k8s_admin_access }}"
+  vars:
+    # cert-manager's release manifest, kept as published in files/. It installs cert-manager in
+    # k8s_certmanager_namespace (a default of this role, claimed with the owner label so no app takes it), and two
+    # leader-election Roles in kube-system. To upgrade: About.md.
+    k8s_certmanager_manifest: cert-manager-1.21.3.yaml
+    # The Secret with the Cloudflare API token of the Let's Encrypt issuers, in k8s_certmanager_namespace
+    k8s_certmanager_token_secret: letsencrypt-cloudflare
+    # The Let's Encrypt issuers, by name, and their ACME servers. k8s.tls.issuer names one of these or selfsigned.
+    k8s_certmanager_acme_servers:
+      letsencrypt-staging: https://acme-staging-v02.api.letsencrypt.org/directory
+      letsencrypt-production: https://acme-v02.api.letsencrypt.org/directory
+    k8s_certmanager_issuers: "{{ ['selfsigned'] + k8s_certmanager_acme_servers.keys() | list }}"
+    # The Let's Encrypt issuers exist with an ACME account email (the checks then require the token too)
+    k8s_certmanager_letsencrypt: "{{ k8s_certmanager_config.letsencrypt.email | default('', true) | string | length > 0 }}"
+  block:
+    - name: Set merged cert-manager configuration
+      ansible.builtin.set_fact:
+        k8s_certmanager_config: "{{ k8s_certmanager_defaults | combine(k8s_certmanager, recursive=true) }}"
+
+    # issuer and letsencrypt.server picked the one issuer before there were three: ignored, they would leave the
+    # cluster on another CA than the inventory says
+    - name: Fail if the inventory still sets the issuer in cert-manager's settings
+      ansible.builtin.assert:
+        that:
+          - k8s_certmanager.issuer is not defined
+          - (k8s_certmanager.letsencrypt | default({})).server is not defined
+        fail_msg: >-
+          k8s_certmanager.issuer and k8s_certmanager.letsencrypt.server are gone: the role makes the ClusterIssuers
+          selfsigned, letsencrypt-staging and letsencrypt-production, and the cluster setting k8s.tls.issuer picks the
+          one the routes use (k8s: {tls: {issuer: letsencrypt-staging}}). Remove both from the inventory.
+        quiet: true
+
+    - name: Fail if a setting is not valid
+      ansible.builtin.assert:
+        that:
+          - k8s_certmanager_config.state in ['present', 'absent']
+          - k8s_certmanager_config.letsencrypt.zones is sequence
+          - k8s_certmanager_config.letsencrypt.zones is not string
+          - k8s_config.tls.issuer in k8s_certmanager_issuers
+        fail_msg: >-
+          Check cert-manager's settings: k8s_certmanager.state is present or absent (got
+          '{{ k8s_certmanager_config.state }}'); k8s_certmanager.letsencrypt.zones is a list of DNS zones; the cluster
+          setting k8s.tls.issuer is one of {{ k8s_certmanager_issuers | join(', ') }} (got
+          '{{ k8s_config.tls.issuer | default('') }}').
+        quiet: true
+
+    # Before anything changes: an ACME account needs an email, and the DNS-01 solver a token that reaches the zones.
+    # The routes' issuer must exist.
+    - name: Fail if the Let's Encrypt issuers lack their email or Cloudflare token
+      when: k8s_certmanager_config.state == 'present'
+      ansible.builtin.assert:
+        that:
+          - k8s_certmanager_letsencrypt or k8s_config.tls.issuer == 'selfsigned'
+          - >-
+            not k8s_certmanager_letsencrypt
+            or k8s_certmanager_config.secrets.cloudflare_api_token | default('', true) | string | length > 0
+        fail_msg: >-
+          The Let's Encrypt issuers need both k8s_certmanager.letsencrypt.email (the ACME account's email, in the
+          inventory) and k8s_certmanager.secrets.cloudflare_api_token (a Cloudflare API token with Zone:Read and
+          DNS:Edit, in the inventory secrets), and the routes use {{ k8s_config.tls.issuer }} (k8s.tls.issuer): set
+          the empty one, or set both empty and k8s.tls.issuer to selfsigned.
+        quiet: true
+
+    # Parsed once: 1 MB of YAML. no_log: from -v on, the result would print all of it.
+    - name: Read cert-manager's release manifest
+      ansible.builtin.set_fact:
+        k8s_certmanager_docs: >-
+          {{ lookup('ansible.builtin.file', k8s_certmanager_manifest)
+             | ansible.builtin.from_yaml_all | select | list }}
+      no_log: true
+
+    - name: Install cert-manager
+      when: k8s_certmanager_config.state == 'present'
+      block:
+        # The manifest has no scope on the rules of its webhook registrations, and the API server fills one in: spelled
+        # out in the copy we apply, or the registrations show up as changed. tasks/webhooks.yaml says why.
+        - name: Spell out the default scope of the webhook rules
+          ansible.builtin.import_tasks: webhooks.yaml
+          vars:
+            k8s_certmanager_webhooks_docs: "{{ k8s_certmanager_docs }}"
+
+        # In the manifest's order, with one addition: the namespace goes first, with Pod Security restricted
+        # (cert-manager's three pods meet it), the label that marks it as autobott-k8s's own, and the owner label
+        # (autobott-k8s/owner=certmanager), which keeps every app role out of it. The new resource
+        # types (CRDs) wait until the API serves them, the Deployments until they are available. The module gets no
+        # namespace: each object of the manifest names its own (cert-manager, and kube-system for the leader-election
+        # Roles).
+        - name: Apply cert-manager's resources
+          kubernetes.core.k8s:
+            definition: "{{ item }}"
+            apply: true
+            server_side_apply:
+              field_manager: autobott-k8s
+              force_conflicts: true
+            wait: "{{ item.kind in ['CustomResourceDefinition', 'Deployment'] }}"
+            wait_condition: "{{ k8s_certmanager_established if item.kind == 'CustomResourceDefinition' else omit }}"
+            wait_timeout: 300
+          loop: >-
+            {{ (k8s_certmanager_webhooks_docs_scoped | selectattr('kind', 'equalto', 'Namespace')
+                | map('combine', k8s_certmanager_namespace_patch, recursive=true) | list)
+               + (k8s_certmanager_webhooks_docs_scoped | rejectattr('kind', 'equalto', 'Namespace') | list) }}
+          loop_control:
+            label: "{{ item.kind }}/{{ item.metadata.name }}"
+          vars:
+            k8s_certmanager_established:
+              type: Established
+              status: "True"
+            k8s_certmanager_namespace_patch:
+              metadata:
+                labels:
+                  app.kubernetes.io/managed-by: autobott-k8s
+                  pod-security.kubernetes.io/enforce: restricted
+                  autobott-k8s/owner: certmanager
+
+        # The webhook makes its own CA, and cert-manager's cainjector copies it into both webhook registrations a few
+        # seconds after the webhook starts. Until then the API server can't call the webhook: the first Issuer or
+        # Certificate of the next role would fail with "failed calling webhook" or an x509 error. Not in check mode:
+        # a dry run creates nothing to wait for.
+        - name: Wait until the API server can call cert-manager's webhook
+          when: not ansible_check_mode
+          kubernetes.core.k8s_info:
+            api_version: admissionregistration.k8s.io/v1
+            kind: "{{ item }}"
+            name: cert-manager-webhook
+          register: k8s_certmanager_registration
+          until: >-
+            k8s_certmanager_registration.resources | length > 0
+            and (k8s_certmanager_registration.resources | first).webhooks | default([]) | length > 0
+            and (k8s_certmanager_registration.resources | first).webhooks
+                | map(attribute='clientConfig.caBundle', default='') | reject | list | length == 0
+          retries: 30
+          delay: 5
+          loop:
+            - MutatingWebhookConfiguration
+            - ValidatingWebhookConfiguration
+
+        # The issuers of the apps' certificates, once the webhook answers (it checks every ClusterIssuer). With
+        # letsencrypt.email: the Cloudflare token's Secret first, then the ACME issuers that read it. no_log on the
+        # Secret: it holds the token.
+        - name: Apply the ClusterIssuers
+          kubernetes.core.k8s:
+            namespace: "{{ k8s_certmanager_namespace }}"
+            definition: "{{ item }}"
+            apply: true
+            server_side_apply:
+              field_manager: autobott-k8s
+              force_conflicts: true
+          loop: >-
+            {{ query('ansible.builtin.template', *k8s_certmanager_issuer_manifests)
+               | map('ansible.builtin.from_yaml_all') | map('list') | flatten(levels=1) }}
+          loop_control:
+            label: "{{ item.kind }}/{{ item.metadata.name }}"
+          no_log: "{{ item.kind == 'Secret' }}"
+          vars:
+            k8s_certmanager_issuer_manifests: >-
+              {{ (['secret.yaml.j2'] if k8s_certmanager_letsencrypt else []) + ['clusterissuer.yaml.j2'] }}
+
+        # The issuers this run doesn't render: the Let's Encrypt ones once the email is gone, and autobott-k8s, the one
+        # issuer of earlier versions (no label then, so by name). Their routes moved to k8s.tls.issuer (checked above).
+        # The ACME account keys stay: the same account comes back with the email.
+        - name: Find the ClusterIssuers of autobott-k8s
+          kubernetes.core.k8s_info:
+            api_version: cert-manager.io/v1
+            kind: ClusterIssuer
+          register: k8s_certmanager_found_issuers
+
+        - name: Delete the ClusterIssuers this run doesn't render
+          kubernetes.core.k8s:
+            api_version: cert-manager.io/v1
+            kind: ClusterIssuer
+            name: "{{ item }}"
+            state: absent
+          loop: >-
+            {{ k8s_certmanager_found_issuers.resources
+               | selectattr('metadata.name', 'in', k8s_certmanager_ours) | map(attribute='metadata.name')
+               | reject('in', k8s_certmanager_rendered) | list }}
+          vars:
+            k8s_certmanager_ours: "{{ k8s_certmanager_issuers + ['autobott-k8s'] }}"
+            k8s_certmanager_rendered: >-
+              {{ k8s_certmanager_issuers if k8s_certmanager_letsencrypt else ['selfsigned'] }}
+
+        # Without the Let's Encrypt issuers the token has no use. autobott-k8s-cloudflare: the token of earlier
+        # versions. Nothing to delete when it was never there.
+        - name: Delete the Cloudflare token's Secret
+          kubernetes.core.k8s:
+            api_version: v1
+            kind: Secret
+            namespace: "{{ k8s_certmanager_namespace }}"
+            name: "{{ item }}"
+            state: absent
+          loop: >-
+            {{ ['autobott-k8s-cloudflare'] + ([] if k8s_certmanager_letsencrypt else [k8s_certmanager_token_secret]) }}
+
+    # Removing cert-manager deletes its resource types, and every Certificate with them: so not while one exists. This
+    # role runs before the ones that ask for certificates, so removing them in the same run would come too late. A
+    # cluster that never had cert-manager has no Certificate type, and finds nothing.
+    - name: Remove cert-manager
+      when: k8s_certmanager_config.state == 'absent'
+      block:
+        - name: Find cert-manager's Certificate type
+          kubernetes.core.k8s_info:
+            api_version: apiextensions.k8s.io/v1
+            kind: CustomResourceDefinition
+            name: certificates.cert-manager.io
+          register: k8s_certmanager_type
+
+        - name: Find the Certificates of the cluster
+          when: k8s_certmanager_type.resources | length > 0
+          kubernetes.core.k8s_info:
+            api_version: cert-manager.io/v1
+            kind: Certificate
+          register: k8s_certmanager_certificates
+
+        - name: Fail if Certificates still exist
+          vars:
+            k8s_certmanager_found: "{{ k8s_certmanager_certificates.resources | default([]) }}"
+          ansible.builtin.assert:
+            that:
+              - k8s_certmanager_found | length == 0
+            fail_msg: >-
+              cert-manager can't be removed while Certificates exist: its resource types go with it, and every
+              Certificate with them. Found
+              {{ k8s_certmanager_found | map(attribute='metadata.namespace')
+                 | zip(k8s_certmanager_found | map(attribute='metadata.name')) | map('join', '/') | join(', ') }}.
+              Remove what asks for them first, in an earlier run, then remove cert-manager.
+            quiet: true
+
+        # The reverse of the manifest: the webhooks and the Deployments first, the resource types and the namespace
+        # last. Those two go away in the background: waiting for them, so that what comes next finds them gone.
+        - name: Delete cert-manager's resources
+          kubernetes.core.k8s:
+            definition: "{{ item }}"
+            state: absent
+            wait: "{{ item.kind in ['CustomResourceDefinition', 'Namespace'] }}"
+            wait_timeout: 300
+          loop: "{{ k8s_certmanager_docs | reverse | list }}"
+          loop_control:
+            label: "{{ item.kind }}/{{ item.metadata.name }}"

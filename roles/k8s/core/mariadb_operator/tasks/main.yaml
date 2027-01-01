@@ -1,0 +1,79 @@
+---
+# ============================================================================================================
+# mariadb-operator Role
+# ============================================================================================================
+# The mariadb-operator, installed from an autobott variant of its release manifest (files/, see About.md). All of it as
+# root with the admin kubeconfig (k8s_admin_access): it is cluster-wide (resource types, ClusterRoles, a webhook) and no
+# app lives in its namespace. The roles that ask it for MariaDB come after this one (foundation/mariadb, then the apps
+# with a database). See About.md.
+
+- name: Main mariadb-operator deployment
+  tags:
+    - k8s-mariadb-operator
+    - k8s_mariadb_operator
+  when: run_role_k8s_mariadb_operator | bool
+  module_defaults:
+    group/kubernetes.core.k8s: "{{ k8s_admin_access }}"
+  vars:
+    # The operator's resource types, kept as published, and the autobott variant of its manifest, which installs it in
+    # the namespace that the cluster settings name (k8s.mariadb_operator.namespace, which foundation/mariadb reads too).
+    # To upgrade: About.md.
+    k8s_mariadb_operator_crds: mariadb-operator-crds-26.10.2.yaml
+    k8s_mariadb_operator_manifest: mariadb-operator-26.10.2.yaml
+  block:
+    - name: Set merged mariadb-operator configuration
+      ansible.builtin.set_fact:
+        k8s_mariadb_operator_config: "{{ k8s_mariadb_operator_defaults | combine(k8s_mariadb_operator, recursive=true) }}"
+
+    # The webhook's serving certificate is a cert-manager Certificate, signed by an Issuer of the manifest
+    - name: Find cert-manager's Certificate type
+      kubernetes.core.k8s_info:
+        api_version: apiextensions.k8s.io/v1
+        kind: CustomResourceDefinition
+        name: certificates.cert-manager.io
+      register: k8s_mariadb_operator_certmanager
+
+    - name: Fail if cert-manager isn't installed
+      ansible.builtin.assert:
+        that:
+          - k8s_mariadb_operator_certmanager.resources | length > 0
+        fail_msg: >-
+          The mariadb-operator's webhook takes its certificate from cert-manager, which isn't installed: deploy it first
+          (core/certmanager, run_role_k8s_certmanager: true, tag k8s-certmanager).
+        quiet: true
+
+    # Parsed once: 0.8 MB of YAML. no_log: from -v on, the result would print all of it.
+    - name: Read mariadb-operator's manifests
+      ansible.builtin.set_fact:
+        k8s_mariadb_operator_docs: >-
+          {{ (lookup('ansible.builtin.file', k8s_mariadb_operator_crds) | ansible.builtin.from_yaml_all | select | list)
+             + (lookup('ansible.builtin.file', k8s_mariadb_operator_manifest) | ansible.builtin.from_yaml_all | select
+                | list) }}
+      no_log: true
+
+    # The Namespace first, then the new resource types (CRDs), which wait until the API serves them, then the rest in
+    # the manifest's order, the Deployments last, which wait until they are available. The webhook's certificate is
+    # issued in the meantime.
+    - name: Apply the operator's resources
+      kubernetes.core.k8s:
+        namespace: "{{ k8s_config.mariadb_operator.namespace }}"
+        definition: "{{ item }}"
+        apply: true
+        server_side_apply:
+          field_manager: autobott-k8s
+          force_conflicts: true
+        wait: "{{ item.kind in ['CustomResourceDefinition', 'Deployment'] }}"
+        wait_condition: "{{ k8s_mariadb_operator_established if item.kind == 'CustomResourceDefinition' else omit }}"
+        wait_timeout: 300
+      loop: >-
+        {{ (k8s_mariadb_operator_docs | selectattr('kind', 'equalto', 'Namespace') | list)
+           + (k8s_mariadb_operator_docs | selectattr('kind', 'equalto', 'CustomResourceDefinition') | list)
+           + (k8s_mariadb_operator_docs
+              | rejectattr('kind', 'in', ['Namespace', 'CustomResourceDefinition', 'Deployment']) | list)
+           + (k8s_mariadb_operator_docs | selectattr('kind', 'equalto', 'Deployment') | list) }}
+      loop_control:
+        label: "{{ item.kind }}/{{ item.metadata.name }}"
+      vars:
+        k8s_mariadb_operator_established:
+          type: Established
+          status: "True"

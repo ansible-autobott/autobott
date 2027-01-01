@@ -1,0 +1,46 @@
+{#
+  The namespace's wildcard Certificate, only with k8s_route_tls_wildcard. No namespace: the apply task sets it.
+#}
+{% if k8s_route_tls_wildcard %}
+---
+# *.<domain>, for the routes with tls: wildcard (they name its Secret), signed by the cluster's issuer
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ k8s_route_wildcard_certificate }}
+  labels:
+    app.kubernetes.io/managed-by: autobott-k8s
+    autobott-k8s/owner: {{ k8s_route_owner }}
+    autobott-k8s/certificate: wildcard
+spec:
+  secretName: {{ k8s_route_wildcard_secret }}
+  dnsNames:
+    - {{ ('*.' ~ k8s_route_tls_wildcard) | to_json }}
+  issuerRef:
+    group: cert-manager.io
+    kind: ClusterIssuer
+    name: {{ k8s_config.tls.issuer }}
+{% endif %}
+{% for route in k8s_route_routes if route.redirect and route.tls == 'host' %}
+---
+# The certificate of a redirect route: an IngressRoute has no cert-manager annotation, so the helper asks for it. Its
+# Secret <name>-redirect-tls is the one the IngressRoute names. Not <name>-tls: that is the name of the Certificate
+# cert-manager makes for an Ingress (tls: host), which the route had before it was a redirect. Deleted with the route
+# (the Secret stays)
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ route.name }}-redirect-tls
+  labels:
+    app.kubernetes.io/managed-by: autobott-k8s
+    autobott-k8s/owner: {{ k8s_route_owner }}
+    autobott-k8s/route: {{ route.name }}
+    autobott-k8s/certificate: redirect
+spec:
+  secretName: {{ route.name }}-redirect-tls
+  dnsNames: {{ route.hosts | to_json }}
+  issuerRef:
+    group: cert-manager.io
+    kind: ClusterIssuer
+    name: {{ k8s_config.tls.issuer }}
+{% endfor %}

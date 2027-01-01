@@ -1,0 +1,12 @@
+---
+# Mounted on /config: Zitadel's configuration (zitadel.yaml.j2, no secrets) and the public half of the login UI's
+# key, which Zitadel checks the login UI's calls with
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: zitadel
+data:
+  zitadel.yaml: |
+{{ lookup('ansible.builtin.template', 'zitadel.yaml.j2') | indent(4, first=true) }}
+  login-client.pem: |
+{{ (k8s_zitadel_login_key | community.crypto.openssl_privatekey_info).public_key | indent(4, first=true) }}

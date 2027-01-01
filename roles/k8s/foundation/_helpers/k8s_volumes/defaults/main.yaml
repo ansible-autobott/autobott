@@ -1,0 +1,23 @@
+---
+# ============================================================================================================
+# Volumes helper: host directories as volumes reserved for one namespace
+# ============================================================================================================
+# Inputs, set in the vars of the import (see tasks/main.yaml). Not inventory settings: the importing role takes them
+# from its own settings.
+
+# The namespace whose claims the volumes are reserved for (required)
+k8s_volumes_namespace: ""
+
+# The host directories, each a local PersistentVolume named <namespace>-<name> that only the claim <name> of the
+# namespace can bind. A list of:
+#   name     the claim name (a DNS label)
+#   path     absolute host directory
+#   owner    with owner, a state directory: root keeps path and each path/<subdir> as directories with owner, group
+#   group    and mode (default "0750")
+#   mode
+#   subdirs
+#   create   with true, a shared directory that root creates when it is missing, with owner, group and mode, and
+#            never changes afterwards
+# Without owner, a shared directory: it must already exist, and root never changes it. A state directory belongs to
+# one volume of one namespace: the run fails otherwise.
+k8s_volumes_list: []

@@ -1,0 +1,118 @@
+{#
+  The Ingresses of the routes (k8s_route_routes, filled in and checked by tasks/main.yaml): one per route, named after
+  it, and <name>-bypass for its sso_except_paths. No namespace: the apply task sets it.
+#}
+{# The paths of a route as the rules of an Ingress: one rule per host, or one without a host. Port: a number, else a name #}
+{% macro rules(route, paths) %}
+  rules:
+{% for host in (route.hosts if route.hosts else [none]) %}
+{% if host %}
+    - host: {{ host }}
+      http:
+{% else %}
+    - http:
+{% endif %}
+        paths:
+{% for p in paths %}
+          - path: {{ p.path }}
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ p.service }}
+                port:
+{% if p.port | string is match('^[0-9]+\\Z') %}
+                  number: {{ p.port | int }}
+{% else %}
+                  name: {{ p.port }}
+{% endif %}
+{% endfor %}
+{% endfor %}
+{% endmacro %}
+{# The certificate of a route with tls: its own (host, made by cert-manager from the Ingress), or the namespace's wildcard #}
+{% macro tls(route) %}
+{% if route.tls != 'off' %}
+  tls:
+    - hosts: {{ route.hosts | to_json }}
+      secretName: {{ (route.name ~ '-tls') if route.tls == 'host' else k8s_route_wildcard_secret }}
+{% endif %}
+{% endmacro %}
+{% for route in k8s_route_routes if not route.redirect %}
+{% set labels = {'app.kubernetes.io/managed-by': 'autobott-k8s', 'autobott-k8s/owner': k8s_route_owner,
+                 'autobott-k8s/route': route.name} %}
+{% set annotations = {} %}
+{% set middlewares = [] %}
+{% if route.sso %}
+{#   Behind the cluster's single sign-on: Traefik asks the forwardAuth Middleware about every request #}
+{%   set _ = middlewares.append(k8s_route_middleware_ref) %}
+{% endif %}
+{% if route.upstream_basic_auth %}
+{#   The app's own login, after the sign-on (middleware.yaml.j2): Traefik runs them in this order #}
+{%   set _ = middlewares.append(k8s_route_namespace ~ '-' ~ route.name ~ '-upstream-auth@kubernetescrd') %}
+{% endif %}
+{% if route.basic_auth %}
+{#   Basic auth: the route's own Middleware (middleware.yaml.j2), <namespace>-<name>@kubernetescrd #}
+{%   set _ = middlewares.append(k8s_route_namespace ~ '-' ~ route.name ~ '-basic-auth@kubernetescrd') %}
+{% endif %}
+{% if middlewares %}
+{%   set _ = annotations.update({'traefik.ingress.kubernetes.io/router.middlewares': middlewares | join(',')}) %}
+{% endif %}
+{% if route.https_only %}
+{#   HTTPS only: the app takes passwords, which plain HTTP would carry in clear text #}
+{%   set _ = annotations.update({'traefik.ingress.kubernetes.io/router.entrypoints': 'websecure'}) %}
+{% endif %}
+{% if not route.hosts %}
+{#   No host: lowest priority, any other Ingress that matches the request wins #}
+{%   set _ = annotations.update({'traefik.ingress.kubernetes.io/router.priority': '1'}) %}
+{% endif %}
+{% if route.tls == 'host' %}
+{#   cert-manager makes the Certificate <name>-tls for the hosts of the tls section, signed by the cluster's issuer #}
+{%   set _ = annotations.update({'cert-manager.io/cluster-issuer': k8s_config.tls.issuer}) %}
+{% endif %}
+{% if route.link and route.hosts %}
+{#   On the front page (services/samplecontent lists the Ingresses with the label autobott-k8s/link) #}
+{%   set _ = labels.update({'autobott-k8s/link': 'true'}) %}
+{%   set _ = annotations.update({'autobott-k8s/link-title': route.title, 'autobott-k8s/link-host': route.hosts[0],
+                                 'autobott-k8s/link-path': route.link_path,
+                                 'autobott-k8s/link-sso': route.sso | string | lower}) %}
+{% endif %}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ route.name }}
+  labels: {{ labels | to_json }}
+{% if annotations %}
+  annotations: {{ annotations | to_json }}
+{% endif %}
+spec:
+  ingressClassName: {{ k8s_config.ingress.class }}
+{{ tls(route) -}}
+{{ rules(route, route.paths) -}}
+{% if route.sso_except_paths %}
+---
+# The sso_except_paths of the route, on the same hosts and without the Middleware: Traefik takes the route with the
+# longer rule, so they skip the single sign-on and everything else stays behind it. Traefik reads a Prefix as a plain
+# string prefix, so /api would let /apix through too: the slash ends the entry at its own boundary. Same certificate
+# as the route, without the issuer annotation (cert-manager makes it once, from the route's Ingress). The helper
+# deletes this Ingress when the list is emptied or the route goes.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ route.name }}-bypass
+  labels:
+    app.kubernetes.io/managed-by: autobott-k8s
+    autobott-k8s/owner: {{ k8s_route_owner }}
+    autobott-k8s/route: {{ route.name }}
+  annotations:
+    # HTTPS only: no app answers a bypassed path over plain HTTP (the main route takes the request, the sign-on refuses)
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+spec:
+  ingressClassName: {{ k8s_config.ingress.class }}
+{{ tls(route) -}}
+{% set bypass_paths = [] %}
+{% for path in route.sso_except_paths %}
+{% set _ = bypass_paths.append({'path': path ~ '/', 'service': route.paths[0].service, 'port': route.paths[0].port}) %}
+{% endfor %}
+{{ rules(route, bypass_paths) -}}
+{% endif %}
+{% endfor %}

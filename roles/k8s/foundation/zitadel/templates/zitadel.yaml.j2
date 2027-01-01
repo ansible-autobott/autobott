@@ -1,0 +1,49 @@
+{% set config = k8s_zitadel_config %}
+# Zitadel's configuration, over its defaults (cmd/defaults.yaml in the Zitadel repo). No secrets: the database login is
+# in the PostgreSQL helper's Secret zitadel-postgres, which the pod passes as environment variables.
+
+# Traefik ends TLS and talks h2c to Zitadel. Browsers reach Zitadel at https://<ExternalDomain>[:<ExternalPort>]:
+# every URL Zitadel builds, the OIDC issuer included, uses it.
+Port: 8080
+ExternalDomain: {{ config.route.host | to_json }}
+ExternalPort: {{ config.https_port | int }}
+ExternalSecure: true
+TLS:
+  Enabled: false
+
+# Zitadel's login and database on the shared PostgreSQL, made by the PostgreSQL helper (k8s_postgres, in this role's
+# tasks): Zitadel creates its schemas in it as it starts. No admin: Zitadel never creates logins or databases. The
+# server, the database, the login and its password come from the PostgreSQL helper's Secret zitadel-postgres, as
+# environment variables (deployment.yaml.j2), which win over this file. What stays here: TLS without checking the
+# server's certificate (the traffic never leaves the node). The server only takes connections over TLS.
+Database:
+  Postgres:
+    User:
+      SSL:
+        Mode: require
+
+# Zitadel tells its pods apart by their IPs (its default). Its fallback, a webhook, would ask Google Cloud's metadata
+# server.
+Machine:
+  Identification:
+    Webhook:
+      Enabled: false
+
+# The login UI calls the API as the system user login-client, with JWTs signed by its key (the Secret login), which
+# Zitadel checks with the public half
+SystemAPIUsers:
+  login-client:
+    Path: /config/login-client.pem
+    Memberships:
+      - MemberType: System
+        Roles:
+          - IAM_LOGIN_CLIENT
+
+# Defaults of the first instance: Zitadel copies them into its database when it creates the instance
+DefaultInstance:
+  LoginPolicy:
+    AllowRegister: {{ config.first_instance.registration | to_json }}
+
+# No usage reports to zitadel.com
+ServicePing:
+  Enabled: false

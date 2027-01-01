@@ -1,0 +1,31 @@
+---
+# ============================================================================================================
+# Route helper vars: computed, not inputs
+# ============================================================================================================
+# Role vars outrank the inventory, so these can't be overridden there.
+
+# The defaults of the fields of a route (see the header of tasks/main.yaml). title has none here: it defaults to the
+# route's name, capitalized. hosts is required: none here fails the check of the routes.
+k8s_route_field_defaults:
+  hosts: null
+  paths:
+    - path: /
+  sso: false
+  sso_except_paths: []
+  basic_auth: null
+  upstream_basic_auth: null
+  redirect: null
+  https_only: false
+  tls: "off"
+  link: true
+  link_path: /
+
+# The forwardAuth Middleware as a route with sso: true names it with Traefik (k8s_config.sso.controller: traefik), in
+# its annotation traefik.ingress.kubernetes.io/router.middlewares (<namespace>-<name>@kubernetescrd)
+k8s_route_middleware_ref: >-
+  {{ k8s_config.sso.traefik.namespace }}-{{ k8s_config.sso.traefik.middleware }}@kubernetescrd
+
+# The Certificate of k8s_route_tls_wildcard, and its Secret, which the routes with tls: wildcard name. Fixed: one per
+# namespace. Neither can be the name of a route's own (tls: host) certificate, <route>-tls.
+k8s_route_wildcard_certificate: wildcard
+k8s_route_wildcard_secret: wildcard-certificate

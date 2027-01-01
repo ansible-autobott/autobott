@@ -1,0 +1,22 @@
+---
+# ============================================================================================================
+# mariadb-operator Role Defaults
+# ============================================================================================================
+# The mariadb-operator, which runs MariaDB servers in the cluster: foundation/mariadb asks it for the shared MariaDB
+# (a MariaDB object), the app roles (MariaDB helper, k8s_mariadb) for their logins and databases on it. Installed
+# from an autobott variant of its release manifest, by root, in the namespace of the cluster settings
+# k8s.mariadb_operator.namespace (fixed by that manifest). Its webhook's certificate comes from cert-manager
+# (core/certmanager, before this role). No state: the operator stays when the shared MariaDB goes, because removing
+# its resource types would delete every MariaDB object of the cluster. See About.md.
+#
+# Every variable starts with k8s_: this repo reads the same inventory as autobott, whose roles use run_role_<name>
+# and <name> for their bare-OS installs on the same hosts.
+
+# Role execution control
+run_role_k8s_mariadb_operator: false
+
+# User configuration override (will be merged with k8s_mariadb_operator_defaults)
+k8s_mariadb_operator: {}
+
+# Default configuration structure: no settings yet (the operator's own configuration is in its manifest)
+k8s_mariadb_operator_defaults: {}

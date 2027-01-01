@@ -1,0 +1,62 @@
+---
+# ============================================================================================================
+# Shared PostgreSQL Role Defaults
+# ============================================================================================================
+# One PostgreSQL for every app that keeps its data there, in its own namespace, run by the CloudNativePG operator
+# (core/cnpg, which must run first). The
+# apps never read these settings: each app role makes its own login and database with the PostgreSQL helper
+# (k8s_postgres), and gets a Secret that says how to reach it. PostgreSQL's data stays in a host directory that root
+# turns into a PersistentVolume. See About.md.
+#
+# The role makes its own namespace (k8s.postgres.namespace), and with state: absent deletes it.
+#
+# Every variable starts with k8s_: this repo reads the same inventory as autobott, whose roles use run_role_<name>
+# and <name> for their bare-OS installs on the same hosts.
+
+# Role execution control
+run_role_k8s_postgres: false
+
+# The namespace of the CloudNativePG operator, which the NetworkPolicy lets in and which the role's own namespace may
+# never be, is a cluster setting: k8s.cnpg.namespace.
+
+# User configuration override (will be merged with k8s_postgres_defaults)
+k8s_postgres: {}
+
+# Default configuration structure
+k8s_postgres_defaults:
+  # present, or absent to delete the shared PostgreSQL with its namespace and its PersistentVolume: refused while an
+  # app still has a database on it (remove that app, or its database, in an earlier run). data_dir stays, with the
+  # data of the apps, and so does the operator; deploying the PostgreSQL again is then refused while data_dir holds
+  # that data (About.md).
+  state: present
+
+  # The namespace and the name of the server (a CloudNativePG Cluster) are cluster settings, not this role's:
+  # k8s.postgres.namespace and k8s.postgres.cluster (vars/k8s.yaml), which the PostgreSQL helper reads too.
+
+  # ghcr.io/cloudnative-pg/postgresql image tag: CloudNativePG's standard image, with the common extensions. The
+  # number before the dot is PostgreSQL's major version, which every app on it must support. A new major version
+  # upgrades the data in place (pg_upgrade), for every app at once.
+  version: 18.6-standard-trixie
+
+  # User and group PostgreSQL runs as: the postgres user of CloudNativePG's images. Owner of data_dir.
+  uid: 26
+  gid: 26
+  # PostgreSQL's data. Root creates it, owned by uid:gid, mode 0700.
+  data_dir: /var/lib/autobott-k8s/postgres
+
+  # postgresql.conf settings on top of CloudNativePG's, e.g. max_connections: 200. Some restart PostgreSQL, and with it
+  # every app's connections.
+  parameters: {}
+
+  # The image of the VectorChord extension (only with the cluster setting k8s.postgres.vectorchord: true): a scratch
+  # image with vchord's library and SQL files, mounted into the PostgreSQL pod. Its tag names PostgreSQL's major version
+  # (pg18): it must match the one of version above. VectorChord's own version must fit the apps that use it (immich:
+  # 0.4 or later, before 2). A new version needs ALTER EXTENSION vchord UPDATE in each database (About.md).
+  vectorchord_image: ghcr.io/tensorchord/vchord-scratch:pg18-v1.1.1
+
+  resources:
+    requests:
+      cpu: 50m
+      memory: 256Mi
+    limits:
+      memory: 1Gi

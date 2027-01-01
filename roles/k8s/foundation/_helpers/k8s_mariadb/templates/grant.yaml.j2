@@ -1,0 +1,27 @@
+{% set mariadb = k8s_config.mariadb %}
+{% for login in k8s_mariadb_logins %}
+---
+# Every right on the database {{ k8s_mariadb_namespace }}/{{ login.name }} (database.yaml.j2) to its login (user.yaml.j2),
+# and on no other database. The login creates its own tables in it. Skip: deleting this object (the role dropped the
+# database, or went absent) leaves the grant in MariaDB.
+apiVersion: k8s.mariadb.com/v1alpha1
+kind: Grant
+metadata:
+  name: {{ login.login }}
+  namespace: {{ mariadb.namespace }}
+  labels:
+    app.kubernetes.io/managed-by: autobott-k8s
+    autobott-k8s/namespace: {{ k8s_mariadb_namespace }}
+    autobott-k8s/mariadb-database: {{ login.name }}
+spec:
+  mariaDbRef:
+    name: {{ mariadb.name }}
+  privileges:
+    - ALL PRIVILEGES
+  database: {{ login.login }}
+  table: "*"
+  username: {{ login.login }}
+  host: "%"
+  grantOption: false
+  cleanupPolicy: Skip
+{% endfor %}

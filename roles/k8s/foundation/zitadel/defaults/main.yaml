@@ -1,0 +1,90 @@
+---
+# ============================================================================================================
+# Zitadel Role Defaults
+# ============================================================================================================
+# Zitadel (identity provider: users, organizations, OIDC and SAML) with its login UI, in its own namespace. A
+# standalone app with its own login, never behind the single sign-on: other apps sign in with it over OIDC or SAML.
+# Its data stays in the shared PostgreSQL (role foundation/postgres), in a database of its own that the role makes
+# with the PostgreSQL helper (k8s_postgres), with the Secret zitadel-postgres that Zitadel reads. See About.md.
+#
+# Every variable starts with k8s_: this repo reads the same inventory as autobott, whose roles use run_role_<name>
+# and <name> for their bare-OS installs on the same hosts.
+
+# Role execution control
+run_role_k8s_zitadel: false
+
+# User configuration override (will be merged with k8s_zitadel_defaults)
+k8s_zitadel: {}
+
+# Default configuration structure
+k8s_zitadel_defaults:
+  # The namespace the app deploys into: the role makes it and claims it (the namespace helper, k8s_namespace). The name
+  # of its login and database on the shared PostgreSQL is zitadel, whatever the namespace.
+  namespace: zitadel
+
+  # present, or absent to delete the namespace with everything in it. Removed, its database and its login stay in the
+  # shared PostgreSQL (only their objects go): deployed again with the same masterkey, Zitadel finds its instance.
+  state: present
+
+  # ghcr.io/zitadel/zitadel and ghcr.io/zitadel/zitadel-login image tag: the API and its login UI are released
+  # together and run the same version. Zitadel migrates its database when a new version starts. It supports
+  # PostgreSQL 14 to 18: the shared PostgreSQL's major version must stay in that range.
+  version: v4.20.0
+
+  # Required, in the inventory secrets
+  secrets:
+    # Encrypts the keys in Zitadel's database: exactly 32 characters (openssl rand -hex 16). Keep it: Zitadel can't
+    # read a database encrypted with another masterkey.
+    masterkey: ""
+
+  # The first instance, which Zitadel creates when it starts on an empty database. Zitadel keeps all of this in its
+  # database: changing it afterwards changes nothing, change it in Zitadel's console instead.
+  first_instance:
+    # Organization of the first admin. It also names the organization's domain: <org_name, lowercase>.<host>.
+    org_name: ZITADEL
+    # The first admin, owner of the instance. Login name: <username>@<organization's domain>, by default
+    # zitadel-admin@zitadel.<host>.
+    admin:
+      username: zitadel-admin
+      # Required, in the inventory secrets: Zitadel's default password policy wants 8 characters or more, with a
+      # lowercase and an uppercase letter, a digit and a symbol
+      password: ""
+      first_name: ZITADEL
+      last_name: Admin
+      # Empty: Zitadel derives one from the login name
+      email: ""
+    # Self-registration: true lets visitors of the login page register an account themselves. false: only admins
+    # create users, in the console.
+    registration: false
+
+  # HTTPS port browsers reach the cluster's ingress on: part of Zitadel's URLs (the OIDC issuer, the redirects), so it
+  # must be the port browsers use. Default: the cluster setting k8s.ingress.https_port (443 unless set).
+  https_port: "{{ k8s_config.ingress.https_port }}"
+
+  # Zitadel's route (the route helper, k8s_route): HTTPS only, /ui/v2/login to the login UI and the rest to Zitadel,
+  # never behind the single sign-on.
+  route:
+    # The one host Zitadel answers on, and builds its URLs on (ExternalDomain, the forwarded Host): its URLs, the OIDC
+    # issuer included, are https://<host>[:<https_port>]. The default fits the vagrant VM, where *.localhost works
+    # without DNS (https://zitadel.k3s.localhost:8446/): set your own on a real host.
+    host: zitadel.k3s.localhost
+    # TLS certificate: host (one from the cluster's issuer, k8s.tls.issuer, for the host) or "off" (in quotes: the
+    # ingress controller's default certificate)
+    tls: host
+    # Listed on the front page (a link to the console, /ui/console/), with this title
+    link: true
+    title: Zitadel
+
+  resources:
+    requests:
+      cpu: 50m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+
+  login_resources:
+    requests:
+      cpu: 10m
+      memory: 128Mi
+    limits:
+      memory: 512Mi

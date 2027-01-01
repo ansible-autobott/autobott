@@ -1,0 +1,111 @@
+{% set config = k8s_authelia_config %}
+{# The Secret's secret keys, mounted on /secrets #}
+{% set secret_keys = ['session', 'storage_encryption_key'] + (['smtp_password'] if config.smtp.address else []) %}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: authelia
+spec:
+  # Sessions live in memory: one instance, and a restart logs everyone out
+  replicas: 1
+  # One Authelia on the SQLite database at a time
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: authelia
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: authelia
+      annotations:
+        # Authelia reads its configuration, users and secrets at start: a change rolls the pod. Both files render the
+        # same on every run (fixed password salts), so an unchanged inventory keeps the pod and its sessions.
+        checksum/config: >-
+          {{ (lookup('ansible.builtin.template', 'configmap.yaml.j2')
+              ~ lookup('ansible.builtin.template', 'secret.yaml.j2')) | hash('sha256') }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # The uid:gid that owns data_dir; no fsGroup
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ config.uid }}
+        runAsGroup: {{ config.gid }}
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: authelia
+          image: ghcr.io/authelia/authelia:{{ config.version }}
+          # No command: as a non-root user, the image's entrypoint runs authelia directly (no chown, no su-exec). It
+          # reads /config/configuration.yml.
+          env:
+            # The secrets, as files: they stay out of the ConfigMap and of the pod spec
+            - name: AUTHELIA_SESSION_SECRET_FILE
+              value: /secrets/session
+            - name: AUTHELIA_STORAGE_ENCRYPTION_KEY_FILE
+              value: /secrets/storage_encryption_key
+{% if config.smtp.address %}
+            - name: AUTHELIA_NOTIFIER_SMTP_PASSWORD_FILE
+              value: /secrets/smtp_password
+{% endif %}
+{% if k8s_config.timezone %}
+            - name: TZ
+              value: "{{ k8s_config.timezone }}"
+{% endif %}
+          ports:
+            - name: http
+              containerPort: 9091
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+          resources: {{ config.resources | to_json }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              readOnly: true
+            - name: secrets
+              mountPath: /secrets
+              readOnly: true
+            # the SQLite database and the notification file
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        # configuration.yml from the ConfigMap, users_database.yml from the Secret
+        - name: config
+          projected:
+            sources:
+              - configMap:
+                  name: authelia
+                  items:
+                    - key: configuration.yml
+                      path: configuration.yml
+              - secret:
+                  name: authelia
+                  items:
+                    - key: users_database.yml
+                      path: users_database.yml
+        # without fsGroup the files are root's, readable by all
+        - name: secrets
+          secret:
+            secretName: authelia
+            items:
+{% for key in secret_keys %}
+              - key: {{ key }}
+                path: {{ key }}
+{% endfor %}
+        - name: data
+          persistentVolumeClaim:
+            claimName: data
+        - name: tmp
+          emptyDir: {}

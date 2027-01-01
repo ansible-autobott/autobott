@@ -1,0 +1,49 @@
+---
+# ============================================================================================================
+# cert-manager Role Defaults
+# ============================================================================================================
+# cert-manager, the cluster's certificate manager: software in the cluster asks it for a TLS certificate (with a
+# Certificate object) and it makes the certificate and renews it in time. Installed from its release manifest, by
+# root, with the cluster's ClusterIssuers, which sign the certificates of the apps' routes:
+#   selfsigned               always: every certificate signs itself. Browsers warn, but it needs no account, no DNS
+#                            provider and no secret, so a fresh cluster works out of the box
+#   letsencrypt-staging      with letsencrypt.email: Let's Encrypt's staging server, untrusted certificates with
+#                            generous rate limits, for test hosts and first runs
+#   letsencrypt-production   with letsencrypt.email: trusted certificates, strict rate limits; once staging works
+# Both Let's Encrypt issuers use the DNS-01 challenge on Cloudflare (works for wildcards, and for hosts not reachable
+# from the internet). The routes use the one that the cluster setting k8s.tls.issuer names (vars/k8s.yaml),
+# not a setting of this role: the route helper reads it too. See About.md.
+#
+# Every variable starts with k8s_: this repo reads the same inventory as autobott, whose roles use run_role_<name>
+# and <name> for their bare-OS installs on the same hosts.
+
+# Role execution control
+run_role_k8s_certmanager: false
+
+# User configuration override (will be merged with k8s_certmanager_defaults)
+k8s_certmanager: {}
+
+# Namespace of cert-manager, fixed by its release manifest: don't set it. Its ServiceAccount reads and writes every
+# namespace's Secrets, so the role claims it (label autobott-k8s/owner=certmanager), and the namespace helper refuses it
+# to any app.
+k8s_certmanager_namespace: cert-manager
+
+# Default configuration structure
+k8s_certmanager_defaults:
+  # present, or absent to remove cert-manager and its resource types: refused while a Certificate exists, because the
+  # resource types take every Certificate with them.
+  state: present
+
+  letsencrypt:
+    # The ACME account's email, where Let's Encrypt sends expiry warnings. Set: the role makes letsencrypt-staging and
+    # letsencrypt-production (and requires secrets.cloudflare_api_token). Empty: only selfsigned
+    email: ""
+    # The Cloudflare DNS zones the issuers answer for, e.g. [example.com]. Empty: every name (one zone per token is
+    # usual: the token only reaches its own zones).
+    zones: []
+
+  # Required with letsencrypt.email, in the inventory secrets
+  secrets:
+    # Cloudflare API token with Zone:Read and DNS:Edit on the zones above. Kept in a Secret in cert-manager's
+    # namespace.
+    cloudflare_api_token: ""

@@ -1,0 +1,19 @@
+---
+# The forwardAuth Middleware of the routes with sso: true, applied only with k8s.sso.controller: traefik. Its namespace
+# and name are the cluster settings k8s.sso.traefik (the role checks that the namespace is its own): the route helper
+# (k8s_route) names it in their Ingresses' annotation traefik.ingress.kubernetes.io/router.middlewares
+# (<namespace>-<name>@kubernetescrd). Traefik then asks Authelia about every request, passes it on only when Authelia
+# approves, and copies the Remote-* headers of Authelia's answer (the logged-in user) into it. The address is this
+# role's Service (service.yaml.j2).
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: {{ k8s_config.sso.traefik.middleware }}
+spec:
+  forwardAuth:
+    address: http://authelia.{{ k8s_authelia_config.namespace }}.svc.cluster.local:9091/api/authz/forward-auth
+    authResponseHeaders:
+      - Remote-User
+      - Remote-Groups
+      - Remote-Email
+      - Remote-Name

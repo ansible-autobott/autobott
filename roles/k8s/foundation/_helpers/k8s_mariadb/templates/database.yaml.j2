@@ -1,0 +1,24 @@
+{% set mariadb = k8s_config.mariadb %}
+{% for login in k8s_mariadb_logins %}
+---
+# The database {{ k8s_mariadb_namespace }}/{{ login.name }} on the shared MariaDB, made by the operator, in utf8mb4 (the
+# operator's default is the 3-byte utf8). Its login gets every right on it (grant.yaml.j2). Applied by root, like the
+# login. Skip: deleting this object (the role dropped the database, or went absent) leaves the database and its data in
+# MariaDB; asked for again, the app takes it over.
+apiVersion: k8s.mariadb.com/v1alpha1
+kind: Database
+metadata:
+  name: {{ login.login }}
+  namespace: {{ mariadb.namespace }}
+  labels:
+    app.kubernetes.io/managed-by: autobott-k8s
+    autobott-k8s/namespace: {{ k8s_mariadb_namespace }}
+    autobott-k8s/mariadb-database: {{ login.name }}
+spec:
+  mariaDbRef:
+    name: {{ mariadb.name }}
+  name: {{ login.login }}
+  characterSet: utf8mb4
+  collate: utf8mb4_unicode_ci
+  cleanupPolicy: Skip
+{% endfor %}

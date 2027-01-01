@@ -1,0 +1,199 @@
+---
+#============================================================================================================
+# Kubernetes apps
+#============================================================================================================
+# Apps deployed by the Kubernetes roles (roles/k8s/core, foundation, services) on the k3s cluster of this VM (k3s.yaml).
+# Every variable starts with k8s_, so it never switches on a host role of the same name (authelia, immich, ...).
+#
+# Every app role is self-contained: it makes its own namespace (its role's name by default, servarr for all the *arrs),
+# its routes (an Ingress each, with a certificate from the cluster's issuer below) and, where it needs one, its login
+# and database on the shared PostgreSQL. Each app's address is in its own settings below.
+
+# The cluster settings (vars/k8s.yaml) fit the k3s role, except the HTTPS port: Traefik's 8446 here (k3s.https_port),
+# which vagrant forwards from your machine.
+k8s:
+  ingress:
+    https_port: 8446
+
+#============================================================================================================
+# Core
+#============================================================================================================
+# cert-manager, which makes and renews the TLS certificates of the apps' routes, with the cluster's ClusterIssuers, see
+# roles/k8s/core/certmanager. The routes use selfsigned (k8s.tls.issuer, its default) on the VM: *.localhost can't get a
+# Let's Encrypt certificate, and it needs no account or token. Browsers warn: accept the certificate once per host.
+# Let's Encrypt instead (DNS-01 with Cloudflare), for hosts in a Cloudflare zone of yours:
+#   k8s:
+#     tls:
+#       issuer: letsencrypt-staging     # letsencrypt-production once staging issues
+#   k8s_certmanager:
+#     letsencrypt:
+#       email: admin@example.com
+#       zones:
+#         - example.com
+# and, in the inventory secrets (secrets.sops.yaml):
+#   k8s_certmanager:
+#     secrets:
+#       cloudflare_api_token: "<Cloudflare API token: Zone:Read, DNS:Edit>"
+run_role_k8s_certmanager: true
+# The CloudNativePG operator, which runs the shared PostgreSQL below, see roles/k8s/core/cnpg.
+run_role_k8s_cnpg: true
+
+#============================================================================================================
+# Shared PostgreSQL
+#============================================================================================================
+# One PostgreSQL for the apps that keep their data in it (Zitadel), run by the CloudNativePG operator, see
+# roles/k8s/foundation/postgres. It makes its own namespace, postgres. Its data: /var/lib/autobott-k8s/postgres. Each app
+# role that needs one makes its own login and database on it.
+run_role_k8s_postgres: true
+
+#============================================================================================================
+# Authelia
+#============================================================================================================
+# Authelia, single sign-on for the protected apps (their routes with sso: true), see roles/k8s/foundation/authelia.
+# Portal: https://auth.k3s.localhost:8446/ (user vagrant, password vagrant), its route on the host of authelia_url
+# below, HTTPS only, listed on the front page. Accept the self-signed certificate once.
+run_role_k8s_authelia: true
+k8s_authelia:
+  # test VM only; on a real host they go in the inventory secrets
+  secrets:
+    session: authelia-vm-session-5f2c8e1a9d4b7f3e6a0c2d8b5e1f9a7c3d6b0e4f8a2c5d9b
+    storage_encryption_key: authelia-vm-storage-3e9b1d7f5a2c8e4b0d6f9a1c3e7b5d2f8a4c0e6b9d1f3a7c
+  users:
+    - username: vagrant
+      password: vagrant
+      email: vagrant@k3s.localhost
+      groups:
+        - admins
+  # The portal on the VM's HTTPS port: Traefik's 8446, which vagrant forwards from your machine
+  cookies:
+    - name: authelia_session
+      domain: k3s.localhost
+      authelia_url: "https://auth.k3s.localhost:8446"
+
+#============================================================================================================
+# Sample content
+#============================================================================================================
+# The cluster's front page, with links to the apps below, see roles/k8s/services/samplecontent. On the domain itself,
+# without a login, and not listed on its own page: http://k3s.localhost:8083/, which redirects to
+# https://k3s.localhost:8446/ (vagrant forwards both ports to the same ports on the VM, where Traefik listens). The
+# links use Traefik's HTTPS port, 8446 here (k3s.https_port).
+run_role_k8s_samplecontent: true
+k8s_samplecontent:
+  routes:
+    - hosts:
+        - k3s.localhost
+
+#============================================================================================================
+# Zitadel
+#============================================================================================================
+# Zitadel, an identity provider with its own login, see roles/k8s/foundation/zitadel. HTTPS only:
+# https://zitadel.k3s.localhost:8446/ui/console/ (user zitadel-admin@zitadel.zitadel.k3s.localhost, password
+# Vagrant-only1). Accept the self-signed certificate once. Its data stays in the shared PostgreSQL above, in a
+# database that the role makes for itself.
+run_role_k8s_zitadel: true
+k8s_zitadel:
+  # test VM only; on a real host they go in the inventory secrets
+  secrets:
+    masterkey: vagrant-only-zitadel-masterkey-1
+  first_instance:
+    admin:
+      password: Vagrant-only1
+  route:
+    host: zitadel.k3s.localhost
+
+#============================================================================================================
+# Servarr
+#============================================================================================================
+# The *arr apps in the servarr namespace, see roles/k8s/services/servarr. Behind Authelia (sso, their default), without a
+# login of their own: https://<app>.k3s.localhost:8446/, all on one wildcard certificate for *.k3s.localhost.
+# The VM has no media disks: root creates /srv/media and /srv/downloads, which the roles below reuse.
+run_role_k8s_servarr: true
+k8s_servarr:
+  tls_wildcard: k3s.localhost
+  volumes:
+    - name: media
+      path: /srv/media
+      create: true
+    - name: downloads
+      path: /srv/downloads
+      create: true
+  apps:
+    # sonarr's /api skips Authelia, so the API key is all it asks for (without it: 401). The rest of sonarr, and every
+    # path of the other *arrs, stays behind Authelia.
+    sonarr:
+      state: present
+      volumes:
+        - media
+        - downloads
+      route:
+        hosts:
+          - sonarr.k3s.localhost
+        sso_except_paths:
+          - /api
+    radarr:
+      state: present
+      volumes:
+        - media
+        - downloads
+      route:
+        hosts:
+          - radarr.k3s.localhost
+    lidarr:
+      state: present
+      volumes:
+        - media
+        - downloads
+      route:
+        hosts:
+          - lidarr.k3s.localhost
+    whisparr:
+      state: present
+      volumes:
+        - media
+        - downloads
+      route:
+        hosts:
+          - whisparr.k3s.localhost
+    prowlarr:
+      state: present
+      route:
+        hosts:
+          - prowlarr.k3s.localhost
+
+# Transmission in its own namespace, see roles/k8s/services/transmission. Behind Authelia (sso, which its route follows),
+# without an RPC login: https://transmission.k3s.localhost:8446/transmission/web/
+run_role_k8s_transmission: true
+k8s_transmission:
+  # not the *arrs' user: the shared downloads work through the group
+  uid: 569
+  # test VM only; on a real host it goes in the inventory secrets
+  rpc:
+    password: vagrant-only-transmission
+  # created by the servarr role above (create: true there only)
+  downloads:
+    path: /srv/downloads
+  sso: true
+  routes:
+    - hosts:
+        - transmission.k3s.localhost
+  autoclean:
+    - name: sonarr
+      target: /srv/downloads/tv-sonarr
+      days: 16
+
+#============================================================================================================
+# Media
+#============================================================================================================
+# Jellyfin in its own namespace, with the media of the servarr role read-only, see roles/k8s/services/jellyfin.
+# With its own login: http://jellyfin.k3s.localhost:8083/
+run_role_k8s_jellyfin: true
+k8s_jellyfin:
+  volumes:
+    - name: media
+      path: /srv/media
+  # the *arrs refresh the libraries
+  allowed_namespaces:
+    - servarr
+  routes:
+    - hosts:
+        - jellyfin.k3s.localhost

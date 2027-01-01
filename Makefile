@@ -310,7 +310,7 @@ check-vagrant-running: # fail early (with a clear message) if the target VM (VER
 		exit 1; \
 	fi
 
-vagrant-run: check-vagrant-running ## run playbook on vagrant, vars: TAG=<tag> (default all), VER=<13|13-k3s> (default 13)
+vagrant-run: check-vagrant-running ## run playbook on vagrant, vars: TAG=<tag> (default all), VER=<13|13-k3s> (default 13), EXTRA_ARGS=<args> (e.g. "--check --diff")
 	@ssh-add ./vagrant/autobott-key # used in sftp connections
 	@mkdir -p logs
 	@. ./venv/bin/activate && \
@@ -330,10 +330,10 @@ vagrant-run: check-vagrant-running ## run playbook on vagrant, vars: TAG=<tag> (
 		-i vagrant/.vagrant/provisioners/ansible/inventory/vagrant_ansible_inventory \
 		--extra-vars "ansible_ssh_user='ans'" \
 		-l ansible-autobott2-linux-debian-$(VER) \
-		$$TAG_VAL 2>&1 | tee >(sed 's/\x1b\[[0-9;]*m//g' | awk '/^TASK \[/{task=$$0; in_dep=0; next} /\[DEPRECATION WARNING\]/{print task; in_dep=1; print; next} in_dep && /^(ok:|changed:|skipping:|failed:|PLAY )/{in_dep=0} in_dep{print; next} /^changed:/{print task; print}' > "$$LOG_FILE"); \
+		$$TAG_VAL $(EXTRA_ARGS) 2>&1 | tee >(sed 's/\x1b\[[0-9;]*m//g' | awk '/^TASK \[/{task=$$0; in_dep=0; next} /\[DEPRECATION WARNING\]/{print task; in_dep=1; print; next} in_dep && /^(ok:|changed:|skipping:|failed:|PLAY )/{in_dep=0} in_dep{print; next} /^changed:/{print task; print}' > "$$LOG_FILE"); \
 	wait
 
-vagrant-run-verbose: ## run playbook on vagrant in verbose mode, vars: TAG=<tag>, VER=<13|13-k3s> (default 13)
+vagrant-run-verbose: ## run playbook on vagrant in verbose mode, vars: TAG=<tag>, VER=<13|13-k3s> (default 13), EXTRA_ARGS=<args>
 	@ssh-add ./vagrant/autobott-key # used in sftp connections
 	@. ./venv/bin/activate && \
 	if [ -n "$$TAG" ]; then \
@@ -348,7 +348,7 @@ vagrant-run-verbose: ## run playbook on vagrant in verbose mode, vars: TAG=<tag>
 		-i inventory/vagrant.yaml \
 		--extra-vars "ansible_ssh_user='ans'" \
 		-l ansible-autobott2-linux-debian-$(VER) \
-		$$TAG_VAL
+		$$TAG_VAL $(EXTRA_ARGS)
 
 vagrant-run-short: ## run short playbook on vagrant: only run tags that generally require updates or config changes, vars: VER=<13|13-k3s> (default 13)
 	@ssh-add ./vagrant/autobott-key # used in sftp connections

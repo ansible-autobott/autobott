@@ -47,6 +47,8 @@ Vagrant.configure("2") do |config|
         item.vm.provision "ansible" do |ansible|
             ansible.verbose = "v"
             ansible.playbook = "../autobott.yaml"
+            # the repo's ansible.cfg (roles_path of the k8s helpers, sops plugin): the provisioner runs from vagrant/
+            ansible.config_file = "../ansible.cfg"
             ansible.tags = ["enroll"]
             ansible.extra_vars = ENROLL_EXTRA_VARS
             ansible.groups = {
@@ -77,6 +79,8 @@ Vagrant.configure("2") do |config|
         item.vm.provision "ansible" do |ansible|
             ansible.verbose = "v"
             ansible.playbook = "../autobott.yaml"
+            # the repo's ansible.cfg (roles_path of the k8s helpers, sops plugin): the provisioner runs from vagrant/
+            ansible.config_file = "../ansible.cfg"
             ansible.tags = ["enroll"]
             ansible.extra_vars = ENROLL_EXTRA_VARS
             ansible.groups = {

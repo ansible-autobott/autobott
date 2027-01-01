@@ -1,0 +1,99 @@
+---
+# ============================================================================================================
+# Cluster settings, shared by every Kubernetes role (roles/k8s/core, foundation, services)
+# ============================================================================================================
+# The "Kubernetes apps" play of autobott.yaml loads this file with vars_files. vars_files outrank the inventory's
+# host_vars and group_vars, so override these settings only through k8s (below), never by setting k8s_defaults,
+# k8s_config or k8s_admin_access in the inventory. The roles only talk to the API: they expect a Kubernetes cluster that
+# already runs on the host, with its admin kubeconfig there (the k3s role provides it). The defaults fit the k3s role.
+# See roles/k8s/About.md.
+#
+# Only what every role needs lives here, and the values that two roles, or a role and the helpers, both read (cnpg,
+# postgres, mariadb_operator, mariadb, sso, tls): the playbook passes no data between roles. A value that belongs to
+# one role is that role's default.
+
+# Default cluster configuration. Override it per host with k8s (merged into it, recursive), e.g. in host_vars:
+#   k8s:
+#     ingress:
+#       https_port: 8446
+k8s_defaults:
+  # Full-admin kubeconfig on the host, readable by root only. Every role deploys with it, as root.
+  admin_kubeconfig: /etc/rancher/k3s/k3s.yaml
+
+  # Ingress controller: the IngressClass of the app Ingresses, and the controller pods that the app
+  # NetworkPolicies let in
+  ingress:
+    class: traefik
+    namespace: kube-system
+    pod_labels:
+      app.kubernetes.io/name: traefik
+    # The name of the controller pods' container port that serves Prometheus metrics (services/monitoring scrapes it
+    # for the request traffic). k3s's Traefik serves them on its port "metrics". Empty: not scraped.
+    metrics_port: metrics
+    # The port browsers reach the ingress controller's HTTPS on: the apps that build their own URLs (Zitadel) or link
+    # to the others (samplecontent) use it, and leave it out of the URLs when it is 443. Set it when the cluster's
+    # HTTPS port differs, e.g. 8446 on autobott's k3s vagrant VM.
+    https_port: 443
+
+  # Node that holds the host directories of the app volumes (the volumes helper, k8s_volumes): their pods run there.
+  # Empty: the cluster's only node. Set it on a multi-node cluster.
+  storage_node: ""
+
+  # TZ of the app containers, e.g. Europe/Zurich. Empty: UTC.
+  timezone: ""
+
+  # The CloudNativePG operator (core/cnpg installs it): its namespace, fixed by its release manifest, don't set it.
+  # foundation/postgres lets the operator in with a NetworkPolicy, and never takes that namespace for itself.
+  cnpg:
+    namespace: cnpg-system
+
+  # The shared PostgreSQL (foundation/postgres runs it; the PostgreSQL helper puts the apps' logins and databases on it):
+  # its namespace, and the name of its CloudNativePG Cluster. Lowercase names of up to 50 letters, digits and '-'.
+  postgres:
+    namespace: postgres
+    cluster: postgres
+    # VectorChord (the vchord extension, for vector search: immich needs it). true: foundation/postgres loads it into
+    # the shared PostgreSQL from an image of its own (CloudNativePG image volumes), with shared_preload_libraries, and
+    # the PostgreSQL helper may create it in an app's database. Switching it restarts PostgreSQL, and with it every
+    # app's connections. See roles/foundation/postgres/About.md ("VectorChord").
+    vectorchord: false
+
+  # The mariadb-operator (core/mariadb_operator installs it): its namespace, fixed by the autobott variant of its
+  # manifest, don't set it. foundation/mariadb lets the operator in with a NetworkPolicy, and never takes that namespace
+  # for itself.
+  mariadb_operator:
+    namespace: mariadb-operator-system
+
+  # The shared MariaDB (foundation/mariadb runs it; the MariaDB helper puts the apps' logins and databases on it): its
+  # namespace, and the name of its MariaDB object, which is also the name of its Service. Lowercase names of up to 50
+  # letters, digits and '-'.
+  mariadb:
+    namespace: mariadb
+    name: mariadb
+
+  # Single sign-on in front of the apps whose routes ask for it (sso: true). controller names the ingress controller
+  # that enforces it, and the key of the same name holds its reference: for traefik, the namespace and name of the
+  # forwardAuth Middleware (foundation/authelia creates it, the route helper names it on the Ingresses). Only traefik
+  # is implemented.
+  sso:
+    controller: traefik
+    traefik:
+      namespace: authelia
+      middleware: forwardauth
+
+  # TLS certificates of the apps' routes: the cert-manager ClusterIssuer that signs them (core/certmanager creates it,
+  # the route helper names it). selfsigned, or, with k8s_certmanager.letsencrypt.email set, letsencrypt-staging or
+  # letsencrypt-production. Switching it issues every route's certificate again: each issuer has a name of its own.
+  tls:
+    issuer: selfsigned
+
+# The merged settings (k8s_defaults + the inventory's k8s) that every role reads. k8s itself is not defined here: this
+# file would then override every k8s in the inventory.
+k8s_config: "{{ k8s_defaults | combine(k8s | default({}), recursive=true) }}"
+
+# How the roles reach the API, as root with the admin kubeconfig: the module_defaults of the kubernetes.core modules,
+# derived from the settings above (don't set it), e.g.
+#   module_defaults:
+#     group/kubernetes.core.k8s: "{{ k8s_admin_access }}"
+k8s_admin_access:
+  kubeconfig: "{{ k8s_config.admin_kubeconfig }}"

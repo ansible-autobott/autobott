@@ -414,10 +414,10 @@ tag: check-branch check-git-clean check-autobott-version ## tag a release and pu
 	@git push origin $(version) || true
 
 ##@ Test
-lint: ## run strict ansible lint (same as CI)
+lint: ## run strict ansible lint and the k8s role-boundary check (same as CI)
 	@. ./venv/bin/activate && \
-	cd roles && \
-	ansible-lint -s -v
+	(cd roles && ansible-lint -s -v) && \
+	python -I scripts/role_boundaries.py roles/k8s
 
 lint-fix: ## auto-fix ansible lint violations where possible
 	@. ./venv/bin/activate && \

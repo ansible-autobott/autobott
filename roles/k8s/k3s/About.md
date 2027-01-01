@@ -20,10 +20,10 @@ Client → node :80 / :443 (k3s.http_port / https_port, ServiceLB) → Traefik �
 ### Ingress: the k3s defaults (Traefik + ServiceLB)
 
 - **Traefik** is the ingress controller k3s installs from its bundled Helm chart; this role only overrides its two
-  ports and the optional HTTP → HTTPS redirect (below). Its `LoadBalancer` Service has two entrypoints: `web` for
+  ports and the HTTP → HTTPS redirect (below). Its `LoadBalancer` Service has two entrypoints: `web` for
   HTTP on `k3s.http_port` (80) and `websecure` for HTTPS on `k3s.https_port` (443).
-- **HTTPS** uses Traefik's self-signed default certificate unless an Ingress references a TLS secret. There is no
-  HTTP → HTTPS redirect by default.
+- **HTTPS** uses Traefik's self-signed default certificate unless an Ingress references a TLS secret. The role turns
+  on the HTTP → HTTPS redirect by default.
 - **ServiceLB** (formerly Klipper LB) is the load balancer built into k3s. For every `LoadBalancer` Service it
   runs `svclb-*` pods that take the Service ports as hostPorts on the node, and the node IP becomes the Service's
   external IP. Traefik is one such Service; any other `LoadBalancer` Service is published on the node the same way.
@@ -53,9 +53,10 @@ Client → node :80 / :443 (k3s.http_port / https_port, ServiceLB) → Traefik �
 - Cluster-wide, not per app: apps need no redirect of their own. An app deployed with namespace `admin` rights (as
   autobott-k8s deploys them) could not ship one anyway: it would need a Traefik `Middleware`, which `admin` cannot
   create (Traefik's chart does not add its resources to the `admin` ClusterRole, `rbac.aggregateTo: []`).
-- Off by default: until the sites have real certificates (Let's Encrypt), HTTPS serves Traefik's self-signed
-  certificate, so the redirect would send every visitor to a browser warning. Browsers also cache a permanent
-  redirect, so turning it off later does not reach visitors who already got it.
+- On by default, opt out with `k3s.https_redirect: false`. Opt out while the sites have no real certificates
+  (Let's Encrypt): HTTPS then serves a self-signed certificate, and the redirect sends every visitor to a browser
+  warning. Browsers also cache a permanent redirect, so turning it off later does not reach visitors who already
+  got it.
 - The redirect points to `https_port`: Traefik's chart builds its target from the `websecure` port of the Service
   (`entryPoint.to=:<exposedPort>`), not from the port the client used. So behind a port forward, keep the port
   numbers the same (see "Traefik's ports" above).
@@ -182,7 +183,7 @@ This role installs and maintains the cluster. Deploying apps is the job of autob
 - **The API only from the node:** the firewall keeps `6443` closed (see "Firewall" above), so deploy tools run on
   the node.
 - **Ingress:** Traefik with its CRDs, IngressClass `traefik`, on `k3s.http_port` / `https_port` (80/443) through
-  ServiceLB, with the optional cluster-wide HTTPS redirect.
+  ServiceLB, with the cluster-wide HTTPS redirect (on by default).
 - **NetworkPolicy**, enforced by k3s's built-in controller, and **Pod Security admission** (built into Kubernetes) for namespaces that
   set a level.
 - **No `HelmChart` for namespace admins:** k3s's helm-controller installs `HelmChart` resources with full admin, and

@@ -218,6 +218,22 @@ export SOPS_AGE_KEY_FILE ?= $(sops_key_dir)sops_key
 # run-local' derives the key from the env-file INV instead of this default.
 SOPS_AGE_KEY_FILE_CLI := $(if $(filter command line,$(origin SOPS_AGE_KEY_FILE)),$(SOPS_AGE_KEY_FILE),)
 
+# A host's secrets file, and the check the secrets targets run before they touch it: a host that has none yet gets
+# the steps that create one, not only "not found".
+secrets_file = $(sops_key_dir)host_vars/$(HOST)/secrets.sops.yaml
+check_secrets_file = if [ ! -f "$(secrets_file)" ]; then \
+		echo "Error: the host $(HOST) has no secrets file: $(secrets_file)" >&2; \
+		echo "       Not every host has one (a throwaway VM may keep its few credentials as plain values). To create it:" >&2; \
+		echo "         1. write it as plain YAML, every value under one 'secrets:' mapping, e.g." >&2; \
+		echo "              secrets:" >&2; \
+		echo "                cloudflare:" >&2; \
+		echo "                  api_token: \"\"" >&2; \
+		echo "         2. encrypt it in place:  make seal-secrets INV=$(INV) HOST=$(HOST)" >&2; \
+		echo "         3. edit it from then on: make edit-secrets INV=$(INV) HOST=$(HOST)" >&2; \
+		echo "       The host's other host_vars read the values as \"{{ secrets.<key> }}\"." >&2; \
+		exit 1; \
+	fi
+
 age-key: check-tools ## create the age key for an EXTERNAL inventory (<inv-dir>/sops_key); requires INV (not the in-repo sample), never overwrites
 	@if [ ! -e "$(INV)" ]; then \
 		echo "Error: inventory '$(INV)' not found — pass INV=<inventory_path>." >&2; exit 1; \
@@ -241,25 +257,27 @@ age-key: check-tools ## create the age key for an EXTERNAL inventory (<inv-dir>/
 seal-secrets: ## first-time encrypt a plaintext secrets.sops.yaml in place (migration); vars: INV=inventory_path, HOST=hostname
 	@if [ ! -e "$(INV)" ]; then echo "Error: inventory '$(INV)' not found (pass INV=<inventory_path>)" >&2; exit 1; fi
 	@if [ -z "$(HOST)" ]; then echo "Error: Missing required parameter 'HOST'" >&2; exit 1; fi
+	@$(check_secrets_file)
 	cd $(sops_key_dir) && sops -e -i host_vars/$(HOST)/secrets.sops.yaml
 
 edit-secrets: ## edit a host's sops secrets in your editor; vars: INV=inventory_path, HOST=hostname
 	@if [ ! -e "$(INV)" ]; then echo "Error: inventory '$(INV)' not found (pass INV=<inventory_path>)" >&2; exit 1; fi
 	@if [ -z "$(HOST)" ]; then echo "Error: Missing required parameter 'HOST'" >&2; exit 1; fi
-	@if [ ! -f "$(sops_key_dir)host_vars/$(HOST)/secrets.sops.yaml" ]; then echo "Error: sops file not found: $(sops_key_dir)host_vars/$(HOST)/secrets.sops.yaml" >&2; exit 1; fi
-	@if ! sops filestatus "$(sops_key_dir)host_vars/$(HOST)/secrets.sops.yaml" 2>/dev/null | grep -q '"encrypted":true'; then echo "Error: $(sops_key_dir)host_vars/$(HOST)/secrets.sops.yaml is not sops-encrypted — seal it first: make seal-secrets INV=$(INV) HOST=$(HOST)" >&2; exit 1; fi
+	@$(check_secrets_file)
+	@if ! sops filestatus "$(secrets_file)" 2>/dev/null | grep -q '"encrypted":true'; then echo "Error: $(secrets_file) is not sops-encrypted — seal it first: make seal-secrets INV=$(INV) HOST=$(HOST)" >&2; exit 1; fi
 	cd $(sops_key_dir) && sops host_vars/$(HOST)/secrets.sops.yaml
 
 edit-secrets-kate: ## edit a host's sops secrets in Kate (blocking GUI editor); vars: INV=inventory_path, HOST=hostname
 	@if [ ! -e "$(INV)" ]; then echo "Error: inventory '$(INV)' not found (pass INV=<inventory_path>)" >&2; exit 1; fi
 	@if [ -z "$(HOST)" ]; then echo "Error: Missing required parameter 'HOST'" >&2; exit 1; fi
-	@if [ ! -f "$(sops_key_dir)host_vars/$(HOST)/secrets.sops.yaml" ]; then echo "Error: sops file not found: $(sops_key_dir)host_vars/$(HOST)/secrets.sops.yaml" >&2; exit 1; fi
-	@if ! sops filestatus "$(sops_key_dir)host_vars/$(HOST)/secrets.sops.yaml" 2>/dev/null | grep -q '"encrypted":true'; then echo "Error: $(sops_key_dir)host_vars/$(HOST)/secrets.sops.yaml is not sops-encrypted — seal it first: make seal-secrets INV=$(INV) HOST=$(HOST)" >&2; exit 1; fi
+	@$(check_secrets_file)
+	@if ! sops filestatus "$(secrets_file)" 2>/dev/null | grep -q '"encrypted":true'; then echo "Error: $(secrets_file) is not sops-encrypted — seal it first: make seal-secrets INV=$(INV) HOST=$(HOST)" >&2; exit 1; fi
 	cd $(sops_key_dir) && EDITOR='kate -b' sops host_vars/$(HOST)/secrets.sops.yaml
 
 view-secrets: ## decrypt & print a host's sops secrets; vars: INV=inventory_path, HOST=hostname
 	@if [ ! -e "$(INV)" ]; then echo "Error: inventory '$(INV)' not found (pass INV=<inventory_path>)" >&2; exit 1; fi
 	@if [ -z "$(HOST)" ]; then echo "Error: Missing required parameter 'HOST'" >&2; exit 1; fi
+	@$(check_secrets_file)
 	cd $(sops_key_dir) && sops -d host_vars/$(HOST)/secrets.sops.yaml
 
 rekey: ## re-encrypt all sops secrets after editing .sops.yaml recipients; vars: INV=inventory_path

@@ -1,0 +1,65 @@
+{% set config = k8s_monitoring_config %}
+{#
+  The files of the stack: Prometheus's configuration and its alert rules, Alertmanager's configuration, Grafana's
+  provisioning (the Prometheus data source, the dashboard provider) and its dashboards. The rules and the dashboards
+  come as they are from the role's files/rules/ and files/dashboards/. deployment.yaml.j2 hashes each ConfigMap into its
+  pod's annotations, so a change rolls the pod that reads it.
+#}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus
+data:
+  prometheus.yml: {{ lookup('ansible.builtin.template', 'prometheus.yml.j2') | to_json }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-rules
+data:
+{% for file in config.rules_files %}
+  {{ file }}: {{ lookup('ansible.builtin.file', 'rules/' ~ file) | to_json }}
+{% endfor %}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: alertmanager
+data:
+  alertmanager.yml: {{ lookup('ansible.builtin.template', 'alertmanager.yml.j2') | to_json }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-provisioning
+data:
+  datasources.yaml: |
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        uid: prometheus
+        type: prometheus
+        access: proxy
+        url: http://prometheus:9090
+        isDefault: true
+        editable: false
+  dashboards.yaml: |
+    apiVersion: 1
+    providers:
+      - name: autobott-k8s
+        folder: autobott-k8s
+        type: file
+        disableDeletion: true
+        allowUiUpdates: false
+        options:
+          path: /var/lib/grafana-dashboards
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboards
+data:
+{% for file in config.dashboards %}
+  {{ file }}: {{ lookup('ansible.builtin.file', 'dashboards/' ~ file) | to_json }}
+{% endfor %}

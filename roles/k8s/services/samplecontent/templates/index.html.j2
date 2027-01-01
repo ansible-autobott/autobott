@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>autobott-k8s — {{ inventory_hostname }}</title>
+  <style>
+    body { margin: 0; font-family: system-ui, sans-serif; background: #f4f6f8; color: #1f2933; }
+    main { max-width: 42rem; margin: 4rem auto; padding: 2rem 2.5rem; background: #fff;
+           border-radius: 8px; box-shadow: 0 1px 4px rgba(0, 0, 0, .1); }
+    h1 { margin-top: 0; color: #0b7a3e; }
+    h2 { margin-top: 2rem; font-size: 1.15rem; }
+    code { background: #eef1f4; padding: .1rem .3rem; border-radius: 3px; }
+    .flow { font-family: monospace; background: #eef1f4; padding: .8rem 1rem; border-radius: 4px; }
+    .services { list-style: none; margin: 0; padding: 0; }
+    .services li { display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem .8rem; padding: .6rem 0;
+                   border-bottom: 1px solid #eef1f4; }
+    .services a { font-weight: 600; color: #0b7a3e; text-decoration: none; }
+    .services a:hover { text-decoration: underline; }
+    .host { font-size: .85rem; color: #616e7c; }
+    .sso { margin-left: auto; font-size: .75rem; color: #616e7c; background: #eef1f4; padding: .1rem .4rem;
+           border-radius: 3px; }
+    footer { margin-top: 2rem; font-size: .85rem; color: #616e7c; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>autobott-k8s on {{ inventory_hostname }}</h1>
+{% if k8s_samplecontent_config.show_services | bool %}
+    <h2>Services</h2>
+{%   if k8s_samplecontent_services %}
+    <ul class="services">
+{%     for service in k8s_samplecontent_services %}
+      <li>
+        <a href="{{ service.url | e }}">{{ service.name | e }}</a>
+        <span class="host">{{ service.url | urlsplit('hostname') | e }}</span>
+{%       if service.sso %}
+        <span class="sso" title="Asks for the single sign-on login first">Single sign-on</span>
+{%       endif %}
+      </li>
+{%     endfor %}
+    </ul>
+{%   else %}
+    <p>No app with a route is on: enable one in the inventory, e.g. <code>run_role_k8s_jellyfin: true</code> with
+      its <code>routes</code>.</p>
+{%   endif %}
+{% endif %}
+    <h2>This page</h2>
+    <p>You reached it through the cluster ingress:</p>
+    <p class="flow">Ingress ({{ k8s_config.ingress.class }}) &rarr; Service <code>samplecontent</code> &rarr; nginx pod</p>
+    <p>Ansible deployed it into the <code>{{ k8s_samplecontent_config.namespace }}</code> namespace with the
+      cluster's admin login, from the host.</p>
+    <p>The nginx pod serves this page from the ConfigMap <code>samplecontent</code>. Copy the role
+      <code>services/samplecontent</code> to deploy your own app. To remove this page, set
+      <code>k8s_samplecontent.state: absent</code>.</p>
+    <footer>autobott</footer>
+  </main>
+</body>
+</html>

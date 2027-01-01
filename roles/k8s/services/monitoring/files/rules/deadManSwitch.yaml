@@ -1,0 +1,12 @@
+---
+# Always fires: checks that alerts reach their receiver (from autobott's prometheus role)
+groups:
+  - name: deadManSwitch
+    rules:
+      - alert: DeadMansSwitch
+        expr: vector(1)
+        labels:
+          severity: none
+        annotations:
+          summary: Alerting DeadMansSwitch
+          description: This is a DeadMansSwitch meant to ensure that the entire alerting pipeline is functional.

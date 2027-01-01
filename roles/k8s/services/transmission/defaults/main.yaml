@@ -1,0 +1,137 @@
+---
+# ============================================================================================================
+# Transmission Role Defaults
+# ============================================================================================================
+# Transmission (BitTorrent client) in its own namespace, with the flood web UI and a daily cleanup of old
+# torrents. It shares the download directory with the *arrs (servarr role) through Unix permissions: root turns
+# the host directories into PersistentVolumes reserved for the namespace (the volumes helper, k8s_volumes). Its
+# addresses are its routes below. See About.md.
+#
+# Every variable starts with k8s_: this repo reads the same inventory as autobott, whose transmission role uses
+# run_role_transmission and transmission for its bare-OS install on the same hosts.
+
+# Role execution control
+run_role_k8s_transmission: false
+
+# User configuration override (will be merged with k8s_transmission_defaults)
+k8s_transmission: {}
+
+# Default configuration structure
+k8s_transmission_defaults:
+  # The namespace the app deploys into: the role makes it and claims it (the namespace helper, k8s_namespace)
+  namespace: transmission
+
+  # present, or absent to delete the namespace with everything in it, its routes and its PersistentVolumes. The host
+  # directories stay.
+  state: present
+
+  # Pod Security level enforced on the namespace: restricted, or baseline. privileged with vpn.enabled.
+  pod_security: restricted
+
+  # ghcr.io/home-operations/transmission image tag
+  version: 4.1.3
+
+  # User and group transmission runs as. To share the downloads with the *arrs and Samba, set gid to the media
+  # group (autobott's smbmedia: 800).
+  uid: 568
+  gid: 568
+  # umask of the downloaded files, as an octal string: transmission's own umask setting
+  umask: "0002"
+
+  # Mounted on /config: settings.json, resume and torrent files, the web UI. Root creates it, owned by uid:gid,
+  # mode 0750.
+  config_dir: /var/lib/autobott-k8s/transmission
+
+  # Download directory, shared with the *arrs and mounted at the same path in the pod. It must exist, unless
+  # create: true (root then creates it, owned by uid:gid, mode 2770).
+  downloads:
+    path: /srv/downloads
+    create: false
+
+  # true: behind the cluster's single sign-on as well. The Service is labelled autobott-k8s/sso: required, so the route
+  # helper refuses a route to it without sso: true, and the routes below default to sso: true. The RPC login below
+  # stays on either way: the browser logs in at the sign-on, then at transmission. See About.md.
+  sso: false
+
+  # The app's addresses (the route helper, k8s_route): one Ingress per route. Each route takes the fields
+  #   name               default transmission: the Ingress's name, and the Service its paths go to
+  #   hosts              required: the hosts it answers on, e.g. [transmission.example.com]
+  #   paths              default [{path: /}], each {path, service, port}
+  #   sso                default: the sso setting above. true: behind the cluster's single sign-on
+  #   sso_except_paths   path prefixes that skip the single sign-on (only with sso), default []
+  #   https_only         default false; true: only over HTTPS
+  #   tls                default host: a certificate from the cluster's issuer for the hosts; "off" (in quotes): the
+  #                      ingress controller's default certificate
+  #   link               default true: listed on the front page
+  #   title              its name there, default Transmission
+  #   link_path          the path of its link there, default /transmission/web/ (the web UI)
+  # sso, https_only and link are true or false without quotes. A list: the inventory writes the whole route, e.g.
+  # routes: [{hosts: [transmission.example.com]}]. []: no address.
+  routes:
+    - name: transmission
+      hosts: []
+
+  # RPC (web UI and API) login, always on. The download clients log in with it too: the pods labelled
+  # autobott-k8s/transmission-client: "true", in any namespace, reach the RPC port (the servarr role labels the *arrs).
+  rpc:
+    username: transmission
+    # Required: set it in the inventory secrets (k8s_transmission.rpc.password)
+    password: ""
+
+  # BitTorrent port for incoming peer connections (TCP and UDP)
+  peer_port: 51413
+  # true: publish the peer port on the host's address (LoadBalancer Service, published by k3s's ServiceLB). Add the
+  # port to autobott's k3s.servicelb_ports. false: only outgoing peer connections.
+  expose_peer_port: false
+
+  # All of transmission's traffic through a VPN: Gluetun as a sidecar in its pod, with its kill switch (transmission has
+  # no network while the tunnel is down) and its DNS. Gluetun needs NET_ADMIN and root, so with it on the namespace's
+  # Pod Security level is privileged, whatever pod_security says. Not with expose_peer_port: peers come in through the
+  # VPN, if the provider forwards a port. See About.md.
+  vpn:
+    enabled: false
+    # qmcgaw/gluetun image tag
+    version: v3.41.4
+    # Gluetun's settings, as its environment variables (https://github.com/qdm12/gluetun-wiki), kept in a Secret: put
+    # the whole map in the inventory secrets, e.g.
+    #   VPN_SERVICE_PROVIDER: mullvad       required
+    #   VPN_TYPE: wireguard
+    #   WIREGUARD_PRIVATE_KEY: "..."
+    #   WIREGUARD_ADDRESSES: 10.64.0.1/32
+    #   SERVER_COUNTRIES: Switzerland
+    # The role sets FIREWALL_INPUT_PORTS to the RPC port (the web UI, the *arrs and the cleanup job reach it); env
+    # overrides it.
+    env: {}
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+      limits:
+        memory: 256Mi
+
+  # flood-for-transmission web UI, downloaded into the config dir at start and checked against sha256. false: the
+  # stock web UI of the image.
+  web_ui:
+    flood: true
+    version: v1.0.1
+    sha256: 0797c3d7c081665bfa876cbc78938204e1c811d5e1d09a3cb7040f365c19aa27
+
+  # Any other key of settings.json that the image's template knows (/defaults/settings.json.j2 in the image), e.g.
+  # {"speed-limit-up": 100, "speed-limit-up-enabled": true}. Numbers are whole numbers there. Also overrides the
+  # keys this role sets (download-dir, incomplete-dir, ...).
+  settings: {}
+
+  # Delete completed torrents (with their data) older than days, as in autobott:
+  #   - name: sonarr                        a name for the logs (letters, digits, '-', '_', '.')
+  #     target: /srv/downloads/tv-sonarr    only torrents saved under it; must be under downloads.path
+  #     days: 16
+  autoclean: []
+  # When the cleanup runs (CronJob schedule)
+  autoclean_schedule: "0 4 * * *"
+
+  resources:
+    requests:
+      cpu: 10m
+      memory: 64Mi
+    limits:
+      memory: 1Gi

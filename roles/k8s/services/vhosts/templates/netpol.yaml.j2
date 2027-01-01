@@ -1,0 +1,109 @@
+{#
+  The tenant's NetworkPolicies. default-deny holds every pod of the namespace, the others let in what each pod serves.
+  A policy without ingress rules lets nothing in. Not ingress: [], which the API server drops: server-side apply would
+  change it again on every run. Likewise, a policy with Egress and no egress rules lets nothing out.
+  k8s_vhosts_node_ips and k8s_vhosts_ingress_ports come from main.yaml (the public entry, read from the API).
+#}
+{% set tenant = k8s_vhosts_tenant %}
+{# The local network: private ranges (k3s' pod and Service ranges among them), link-local, CGNAT (Tailscale) #}
+{% set blocked = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '169.254.0.0/16', '100.64.0.0/10'] %}
+---
+# Nothing reaches the tenant's pods unless a policy below lets it in
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+---
+# Only the ingress controller reaches the site. The site reaches DNS, its databases and the internet, but nothing on
+# the local network or in the cluster; its own domain (and any other site's) only through the public entry, as any
+# internet client does (see About.md, "Network").
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: web
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: web
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ k8s_config.ingress.namespace }}
+          podSelector:
+            matchLabels: {{ k8s_config.ingress.pod_labels | to_json }}
+      ports:
+        - port: 8080
+  egress:
+    # DNS
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+{% if tenant.mariadb %}
+    # The shared MariaDB
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ k8s_config.mariadb.namespace }}
+      ports:
+        - port: 3306
+{% endif %}
+{% if tenant.postgres %}
+    # The shared PostgreSQL
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ k8s_config.postgres.namespace }}
+      ports:
+        - port: 5432
+{% endif %}
+    # The internet: everything but the local network and the nodes
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: {{ (blocked + k8s_vhosts_node_ips | map('regex_replace', '$', '/32') | list) | to_json }}
+    # Self-calls through the public entry: a connection to a node on 80/443 reaches the policy already rewritten by
+    # kube-proxy to an ingress controller's pod, on the container port behind 80/443. So only that is let through; a
+    # rule for the nodes' addresses on 80/443 would never match (tested, see About.md, "Network").
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ k8s_config.ingress.namespace }}
+          podSelector:
+            matchLabels: {{ k8s_config.ingress.pod_labels | to_json }}
+      ports:
+{% for port in k8s_vhosts_ingress_ports %}
+        - port: {{ port | to_json }}
+{% endfor %}
+---
+# Anyone reaches the SFTP server (sftp.enabled) on its port, and it reaches nothing: no egress rule
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sftp
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: sftp
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - ports:
+        - port: 2222

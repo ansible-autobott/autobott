@@ -1,0 +1,112 @@
+---
+# ============================================================================================================
+# Docmost Role Defaults
+# ============================================================================================================
+# Docmost (collaborative wiki and documentation, https://docmost.com) in its own namespace, with its own login. Its
+# data is in the shared PostgreSQL (the PostgreSQL helper, k8s_postgres, makes its login and database), its uploads in
+# a host directory (the volumes helper, k8s_volumes), and its cache and job queues in a Valkey (Redis) of its own, in
+# the same namespace, without persistence. Its addresses are its routes below. See About.md.
+#
+# Every variable starts with k8s_: this repo reads the same inventory as autobott, whose docmost role uses
+# run_role_docmost and docmost for its docker-compose install on the same hosts.
+
+# Role execution control
+run_role_k8s_docmost: false
+
+# User configuration override (will be merged with k8s_docmost_defaults)
+k8s_docmost: {}
+
+# Default configuration structure
+k8s_docmost_defaults:
+  # The namespace the app deploys into: the role makes it and claims it (the namespace helper, k8s_namespace). Also the
+  # name of its login and database on the shared PostgreSQL: docmost.
+  namespace: docmost
+
+  # present, or absent to delete the namespace with everything in it, its routes and its PersistentVolume, and the
+  # objects of its database. The host directory stays, and so do the login and the database in PostgreSQL, with their
+  # data.
+  state: present
+
+  # Pod Security level enforced on the namespace: restricted, or baseline
+  pod_security: restricted
+
+  # The app's addresses (the route helper, k8s_route): one Ingress per route. Each route takes the fields
+  #   name               default docmost: the Ingress's name, and the Service its paths go to
+  #   hosts              required: the hosts it answers on, e.g. [docs.example.com]
+  #   paths              default [{path: /}], each {path, service, port}
+  #   sso                default false: docmost has its own login. true: behind the cluster's single sign-on too
+  #   sso_except_paths   path prefixes that skip the single sign-on (only with sso), default []
+  #   https_only         default false; true: only over HTTPS
+  #   tls                default host: a certificate from the cluster's issuer for the hosts; "off" (in quotes): the
+  #                      ingress controller's default certificate
+  #   link               default true: listed on the front page
+  #   title              its name there, default Docmost
+  #   link_path          the path of its link there, default /
+  # sso, https_only and link are true or false without quotes. A list: the inventory writes the whole route, e.g.
+  # routes: [{hosts: [docs.example.com]}]. []: no address.
+  routes:
+    - name: docmost
+      hosts: []
+
+  # The URL people open docmost on, which it puts in its links and e-mails (APP_URL), e.g. https://docs.example.com.
+  # Empty: https://<the first host of the first route>, with the cluster's HTTPS port (k8s.ingress.https_port) unless
+  # it is 443.
+  app_url: ""
+
+  # docker.io/docmost/docmost image tag, pinned to its digest (https://github.com/docmost/docmost/releases). Docmost
+  # migrates its database as it starts: going back to an older version is not supported.
+  version: 0.99.0@sha256:5163358dfee6f25dbd87e98029b114d2d6d381bad3fe1f01283a27cebfded997
+
+  # docker.io/valkey/valkey image tag of the namespace's Redis (cache and job queues, no persistence)
+  valkey_version: 9.2.2-alpine3.25
+
+  # User and group docmost runs as: the image's node user. Owner of data_dir.
+  uid: 1000
+  gid: 1000
+
+  # Docmost's uploads (attachments, images, avatars), mounted at /app/data/storage. Root creates it, owned by uid:gid,
+  # mode 0750.
+  data_dir: /var/lib/autobott-k8s/docmost
+
+  # Secrets: set them in the inventory secrets (secrets.sops.yaml)
+  secrets:
+    # Signs docmost's sessions and tokens: 32 characters or more (openssl rand -hex 32). Required. A new one logs
+    # everybody out.
+    app_secret: ""
+
+  # Outgoing e-mail (invitations, password resets), https://docmost.com/docs/self-hosting/environment-variables
+  email:
+    # smtp or postmark; "": no e-mail
+    driver: ""
+    from: ""
+    from_name: Docmost
+    # smtp
+    host: ""
+    port: 587
+    # true: TLS from the start (port 465); false: STARTTLS when the server offers it
+    smtp_secure: false
+    # true: never STARTTLS
+    smtp_ignoretls: false
+    username: ""
+    # in the inventory secrets
+    password: ""
+    # postmark, in the inventory secrets
+    postmark_token: ""
+
+  # More environment variables of docmost, as strings, e.g. {FILE_UPLOAD_SIZE_LIMIT: 100mb, DISABLE_TELEMETRY: "true"}
+  # (https://docmost.com/docs/self-hosting/environment-variables). Not for the ones the role sets.
+  env: {}
+
+  resources:
+    requests:
+      cpu: 50m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+
+  valkey_resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      memory: 256Mi

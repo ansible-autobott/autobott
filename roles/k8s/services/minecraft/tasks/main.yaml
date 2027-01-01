@@ -1,0 +1,167 @@
+---
+# ============================================================================================================
+# Minecraft Role
+# ============================================================================================================
+# A Minecraft Java server in its own namespace (k8s_minecraft.namespace). Root makes the namespace and claims it for
+# this role (the namespace helper, k8s_namespace), reserves the world's host directory as a PersistentVolume (the
+# volumes helper, k8s_volumes), applies the NetworkPolicy, the claim and the LoadBalancer Service, then the Deployment.
+# No route: players connect over raw TCP, not HTTP. state: absent deletes the namespace. See About.md.
+
+- name: Main minecraft deployment
+  tags:
+    - k8s-minecraft
+    - k8s_minecraft
+  when: run_role_k8s_minecraft | bool
+  vars:
+    # The Java heap in MiB (xms, xmx), and the pod's memory: the heap plus the JVM's own memory
+    k8s_minecraft_initial_heap_mb: >-
+      {{ (k8s_minecraft_config.server.xms | string)[:-1] | int
+         * (1024 if (k8s_minecraft_config.server.xms | string)[-1] == 'G' else 1) }}
+    k8s_minecraft_heap_mb: >-
+      {{ (k8s_minecraft_config.server.xmx | string)[:-1] | int
+         * (1024 if (k8s_minecraft_config.server.xmx | string)[-1] == 'G' else 1) }}
+    k8s_minecraft_memory_mb: "{{ k8s_minecraft_heap_mb | int + k8s_minecraft_config.memory_overhead_mb | int }}"
+  block:
+    - name: Set merged minecraft configuration
+      ansible.builtin.set_fact:
+        k8s_minecraft_config: "{{ k8s_minecraft_defaults | combine(k8s_minecraft, recursive=true) }}"
+
+    - name: Fail if the state is not valid
+      ansible.builtin.assert:
+        that:
+          - k8s_minecraft_config.state in ['present', 'absent']
+        fail_msg: "k8s_minecraft.state must be present or absent (got '{{ k8s_minecraft_config.state }}')."
+        quiet: true
+
+    # Not checked on absent: removing the server needs none of its settings
+    - name: Check the settings
+      when: k8s_minecraft_config.state == 'present'
+      block:
+        # The image refuses to start the server without it: its pod would never get ready
+        - name: Fail if Mojang's EULA is not accepted
+          ansible.builtin.assert:
+            that:
+              - k8s_minecraft_config.eula is boolean
+              - k8s_minecraft_config.eula
+            fail_msg: >-
+              The Minecraft server only runs once you accept Mojang's EULA (https://aka.ms/MinecraftEULA): set
+              k8s_minecraft.eula: true (without quotes).
+            quiet: true
+
+        - name: Fail if the server type, plugins, heap or port are not valid
+          ansible.builtin.assert:
+            that:
+              - k8s_minecraft_config.type in ['VANILLA', 'PAPER']
+              - k8s_minecraft_config.plugins is sequence and k8s_minecraft_config.plugins is not string
+              - k8s_minecraft_config.plugins | length == 0 or k8s_minecraft_config.type == 'PAPER'
+              - k8s_minecraft_config.server.xms | string is match('^[1-9][0-9]*[MG]\Z')
+              - k8s_minecraft_config.server.xmx | string is match('^[1-9][0-9]*[MG]\Z')
+              - k8s_minecraft_heap_mb | int >= k8s_minecraft_initial_heap_mb | int
+              - k8s_minecraft_config.server.port | string is match('^[0-9]{1,5}\Z')
+              - k8s_minecraft_config.server.port | int is ge(1)
+              - k8s_minecraft_config.server.port | int is le(65535)
+            fail_msg: >-
+              k8s_minecraft: type must be VANILLA or PAPER (got '{{ k8s_minecraft_config.type }}'), plugins a list of
+              URLs and only with PAPER, server.xms and server.xmx a size in M or G with xms <= xmx (got
+              '{{ k8s_minecraft_config.server.xms }}', '{{ k8s_minecraft_config.server.xmx }}'), and server.port a
+              port number (got '{{ k8s_minecraft_config.server.port }}').
+            quiet: true
+
+        # The image takes a player as a name or a UUID
+        - name: Fail if a whitelisted player or an admin has no name
+          ansible.builtin.assert:
+            that:
+              - k8s_minecraft_players is sequence and k8s_minecraft_players is not string
+              - k8s_minecraft_players | reject('mapping') | list | length == 0
+              - k8s_minecraft_players | rejectattr('name', 'defined') | list | length == 0
+            fail_msg: >-
+              k8s_minecraft.server.whitelist_users and admins must be lists of players, each {name, uuid} (uuid
+              optional), got {{ k8s_minecraft_players | to_json }}.
+            quiet: true
+          vars:
+            k8s_minecraft_players: >-
+              {{ k8s_minecraft_config.server.whitelist_users + k8s_minecraft_config.server.admins }}
+
+    # ==========================================================================================================
+    # Deploy
+    # ==========================================================================================================
+    - name: Deploy minecraft
+      when: k8s_minecraft_config.state == 'present'
+      module_defaults:
+        group/kubernetes.core.k8s: "{{ k8s_admin_access }}"
+      block:
+        - name: The server's namespace
+          ansible.builtin.import_role:
+            name: k8s_namespace
+          vars:
+            k8s_namespace_name: "{{ k8s_minecraft_config.namespace }}"
+            k8s_namespace_owner: minecraft
+            k8s_namespace_pod_security: "{{ k8s_minecraft_config.pod_security }}"
+
+        - name: Reserve the world's host directory as a PersistentVolume
+          ansible.builtin.import_role:
+            name: k8s_volumes
+          vars:
+            k8s_volumes_namespace: "{{ k8s_minecraft_config.namespace }}"
+            k8s_volumes_list:
+              - name: data
+                path: "{{ k8s_minecraft_config.data_dir }}"
+                owner: "{{ k8s_minecraft_config.uid }}"
+                group: "{{ k8s_minecraft_config.gid }}"
+                mode: "0750"
+
+        # One template per resource kind, applied in the order of k8s_minecraft_manifests: the NetworkPolicy first, so
+        # the pod never starts unisolated; the claim and the Service before the Deployment. The manifests don't set the
+        # namespace: the task does. Same apply as roles/k8s/services/samplecontent.
+        - name: Apply the minecraft manifests
+          kubernetes.core.k8s:
+            namespace: "{{ k8s_minecraft_config.namespace }}"
+            definition: "{{ item }}"
+            apply: true
+            server_side_apply:
+              field_manager: autobott-k8s
+              force_conflicts: true
+            wait: true
+          loop: >-
+            {{ query('ansible.builtin.template', *k8s_minecraft_manifests)
+               | map('ansible.builtin.from_yaml_all') | map('list') | flatten(levels=1) }}
+          loop_control:
+            label: "{{ item.kind }}/{{ item.metadata.name }}"
+          vars:
+            k8s_minecraft_manifests:
+              - netpol.yaml.j2
+              - pvc.yaml.j2
+              - service.yaml.j2
+
+        # wait: true waits for its pod
+        - name: Apply the minecraft Deployment
+          kubernetes.core.k8s:
+            namespace: "{{ k8s_minecraft_config.namespace }}"
+            definition: "{{ item }}"
+            apply: true
+            server_side_apply:
+              field_manager: autobott-k8s
+              force_conflicts: true
+            wait: true
+            # the first start pulls the image, downloads the server and generates the world
+            wait_timeout: 900
+          loop: >-
+            {{ query('ansible.builtin.template', 'deployment.yaml.j2')
+               | map('ansible.builtin.from_yaml_all') | map('list') | flatten(levels=1) }}
+          loop_control:
+            label: "{{ item.kind }}/{{ item.metadata.name }}"
+
+    # ==========================================================================================================
+    # Remove
+    # ==========================================================================================================
+    # The namespace with everything in it and its PersistentVolume; the world stays in data_dir
+    - name: Remove minecraft
+      when: k8s_minecraft_config.state == 'absent'
+      block:
+        - name: Delete the server's namespace
+          ansible.builtin.import_role:
+            name: k8s_namespace
+          vars:
+            k8s_namespace_name: "{{ k8s_minecraft_config.namespace }}"
+            k8s_namespace_owner: minecraft
+            k8s_namespace_state: absent

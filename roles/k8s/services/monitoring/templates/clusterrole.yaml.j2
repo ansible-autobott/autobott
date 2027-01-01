@@ -1,0 +1,39 @@
+{% set ns = k8s_monitoring_config.namespace %}
+---
+# Prometheus finds its targets (the nodes, the ingress controller's pods) and reads the kubelet's metrics on the
+# kubelet's own port. nodes/metrics only: never nodes/proxy, which opens the whole kubelet API (exec into any pod).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ ns }}-prometheus
+  labels:
+    autobott-k8s/owner: monitoring
+rules:
+  - apiGroups: [""]
+    resources: [nodes, services, endpoints, pods]
+    verbs: [get, list, watch]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [nodes/metrics]
+    verbs: [get]
+---
+# kube-state-metrics reads the state of the resources it reports on (its --resources), nothing else: no Secrets, no
+# ConfigMaps
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ ns }}-kube-state-metrics
+  labels:
+    autobott-k8s/owner: monitoring
+rules:
+  - apiGroups: [""]
+    resources: [nodes, namespaces, pods, services, persistentvolumeclaims, persistentvolumes]
+    verbs: [list, watch]
+  - apiGroups: [apps]
+    resources: [deployments, statefulsets, daemonsets, replicasets]
+    verbs: [list, watch]
+  - apiGroups: [batch]
+    resources: [jobs, cronjobs]
+    verbs: [list, watch]

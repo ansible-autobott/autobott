@@ -1,0 +1,59 @@
+{#
+  Prometheus, Alertmanager and Grafana carry autobott-k8s/sso=required: the first two have no login, and Grafana logs
+  in whoever the single sign-on's user header names. The route helper deletes any Ingress that reaches them outside
+  the sign-on, and fails a route to them with sso: false.
+#}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kube-state-metrics
+spec:
+  selector:
+    app.kubernetes.io/name: kube-state-metrics
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: prometheus
+  labels:
+    autobott-k8s/sso: required
+spec:
+  selector:
+    app.kubernetes.io/name: prometheus
+  ports:
+    - name: http
+      port: 9090
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: alertmanager
+  labels:
+    autobott-k8s/sso: required
+spec:
+  selector:
+    app.kubernetes.io/name: alertmanager
+  ports:
+    - name: http
+      port: 9093
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: grafana
+  labels:
+    autobott-k8s/sso: required
+spec:
+  selector:
+    app.kubernetes.io/name: grafana
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

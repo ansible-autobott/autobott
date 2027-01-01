@@ -1,0 +1,259 @@
+---
+# ============================================================================================================
+# Immich Role
+# ============================================================================================================
+# Immich in its own namespace (k8s_immich.namespace), with its data in the shared PostgreSQL. Root makes the namespace
+# and claims it for this role (the namespace helper, k8s_namespace), reserves the host directories as PersistentVolumes
+# (the volumes helper, k8s_volumes), makes immich's login and database on the shared PostgreSQL, with the extensions it
+# needs and the Secret immich-postgres (the PostgreSQL helper, k8s_postgres), applies the NetworkPolicies, the claims
+# and the Services, then the routes (the route helper, k8s_route), then the Deployments. state: absent deletes the
+# namespace and the database's objects (the data stays). See About.md.
+
+- name: Main immich deployment
+  tags:
+    - k8s-immich
+    - k8s_immich
+  when: run_role_k8s_immich | bool
+  block:
+    - name: Set merged immich configuration
+      ansible.builtin.set_fact:
+        k8s_immich_config: "{{ k8s_immich_defaults | combine(k8s_immich, recursive=true) }}"
+
+    - name: Fail if the state is not valid
+      ansible.builtin.assert:
+        that:
+          - k8s_immich_config.state in ['present', 'absent']
+        fail_msg: "k8s_immich.state must be present or absent (got '{{ k8s_immich_config.state }}')."
+        quiet: true
+
+    # Not checked on absent: removing immich needs none of its settings
+    - name: Check the settings
+      when: k8s_immich_config.state == 'present'
+      block:
+        # The PostgreSQL helper checks it too, but only after the namespace and the volumes are made: fail first
+        - name: Fail if the shared PostgreSQL doesn't load VectorChord
+          ansible.builtin.assert:
+            that:
+              - k8s_config.postgres.vectorchord | default(false) | bool
+            fail_msg: >-
+              Immich needs the VectorChord extension (vchord) in the shared PostgreSQL: set the cluster setting
+              k8s.postgres.vectorchord: true in the inventory and run foundation/postgres (tag k8s-postgres)
+              first. See roles/k8s/foundation/postgres/About.md ("VectorChord").
+            quiet: true
+
+        - name: Fail if machine_learning is not a boolean
+          ansible.builtin.assert:
+            that:
+              - k8s_immich_config.machine_learning is boolean
+            fail_msg: >-
+              k8s_immich.machine_learning must be true or false (without quotes), got
+              '{{ k8s_immich_config.machine_learning }}'.
+            quiet: true
+
+        # The pod names its volumes after the claims, next to the emptyDir tmp
+        - name: Fail if an external library takes a reserved name
+          ansible.builtin.assert:
+            that:
+              - item.name not in ['data', 'cache', 'tmp']
+            fail_msg: >-
+              k8s_immich.volumes: the name '{{ item.name }}' is reserved (data, cache: immich's own directories; tmp),
+              pick another one.
+            quiet: true
+          loop: "{{ k8s_immich_config.volumes }}"
+          loop_control:
+            label: "{{ item.name }}"
+
+        # The route helper checks the rest of each route. The hosts default to none: a route without one would be the
+        # cluster's catch-all, which is the front page's.
+        - name: Fail if a route is not a mapping or has no host
+          ansible.builtin.assert:
+            that:
+              - k8s_immich_config.routes is sequence and k8s_immich_config.routes is not string
+              - k8s_immich_config.routes is not mapping
+              - k8s_immich_config.routes | reject('mapping') | list | length == 0
+              - k8s_immich_config.routes | rejectattr('hosts', 'defined') | list | length == 0
+              - k8s_immich_config.routes | map(attribute='hosts') | reject | list | length == 0
+            fail_msg: >-
+              k8s_immich.routes must be a list of routes, each with its hosts, e.g. routes: [{hosts:
+              [photos.example.com]}] ([]: no address), got {{ k8s_immich_config.routes | to_json }}.
+            quiet: true
+
+    # ==========================================================================================================
+    # Deploy
+    # ==========================================================================================================
+    - name: Deploy immich
+      when: k8s_immich_config.state == 'present'
+      module_defaults:
+        group/kubernetes.core.k8s: "{{ k8s_admin_access }}"
+      block:
+        # Immich's own directories, then the external libraries as they are, or as directories root creates
+        - name: List the host directories of the namespace
+          ansible.builtin.set_fact:
+            k8s_immich_volumes: >-
+              {%- set ns = namespace(volumes=[
+                    {'name': 'data', 'path': k8s_immich_config.data_dir, 'owner': k8s_immich_config.uid,
+                     'group': k8s_immich_config.gid, 'mode': '0750'},
+                    {'name': 'cache', 'path': k8s_immich_config.cache_dir, 'owner': k8s_immich_config.uid,
+                     'group': k8s_immich_config.gid, 'mode': '0750', 'subdirs': ['server', 'machine-learning']}]) -%}
+              {%- for volume in k8s_immich_config.volumes -%}
+              {%- set ns.volumes = ns.volumes + [{'name': volume.name, 'path': volume.path}
+                    | combine({'owner': k8s_immich_config.uid, 'group': k8s_immich_config.gid, 'mode': '2770',
+                               'create': true}
+                              if volume.create | default(false) | bool else {})] -%}
+              {%- endfor -%}
+              {{ ns.volumes }}
+
+        # The defaults of a route that the inventory may leave out: immich has its own login, so no single sign-on
+        - name: Set the routes with their defaults
+          ansible.builtin.set_fact:
+            k8s_immich_routes: >-
+              {%- set ns = namespace(routes=[]) -%}
+              {%- for route in k8s_immich_config.routes -%}
+              {%-   set ns.routes = ns.routes + [{'name': 'immich', 'sso': false, 'tls': 'host', 'title': 'Immich'}
+                                                 | combine(route)] -%}
+              {%- endfor -%}
+              {{ ns.routes }}
+
+        - name: The app's namespace
+          ansible.builtin.import_role:
+            name: k8s_namespace
+          vars:
+            k8s_namespace_name: "{{ k8s_immich_config.namespace }}"
+            k8s_namespace_owner: immich
+            k8s_namespace_pod_security: "{{ k8s_immich_config.pod_security }}"
+
+        - name: Reserve the host directories of the app as PersistentVolumes
+          ansible.builtin.import_role:
+            name: k8s_volumes
+          vars:
+            k8s_volumes_namespace: "{{ k8s_immich_config.namespace }}"
+            k8s_volumes_list: "{{ k8s_immich_volumes }}"
+
+        # The login and the database immich, with the extensions its login may not create itself (vchord and the
+        # vector type it builds on, earthdistance and the cube type it builds on), and the Secret immich-postgres
+        - name: Immich's database on the shared PostgreSQL
+          ansible.builtin.import_role:
+            name: k8s_postgres
+          vars:
+            k8s_postgres_namespace: "{{ k8s_immich_config.namespace }}"
+            k8s_postgres_names:
+              - "{{ k8s_immich_config.namespace }}"
+            k8s_postgres_extensions:
+              - vector
+              - vchord
+              - cube
+              - earthdistance
+
+        # The PostgreSQL helper above writes it. Without it the server would never start. no_log: the Secret holds the
+        # database password. Not in check mode: the helper's dry run doesn't write it.
+        - name: Find the Secret with immich's database login
+          kubernetes.core.k8s_info:
+            api_version: v1
+            kind: Secret
+            namespace: "{{ k8s_immich_config.namespace }}"
+            name: "{{ k8s_immich_config.namespace }}-postgres"
+          register: k8s_immich_database_secret
+          no_log: true
+
+        - name: Fail if immich's database Secret is missing
+          when: not ansible_check_mode
+          ansible.builtin.assert:
+            that:
+              - k8s_immich_database_secret.resources | length > 0
+            fail_msg: >-
+              The Secret {{ k8s_immich_config.namespace }}-postgres (immich's database login) is missing in the
+              namespace {{ k8s_immich_config.namespace }}, though the PostgreSQL helper (k8s_postgres) writes it just
+              before: look at that helper's tasks above and at the shared PostgreSQL (k8s.postgres).
+            quiet: true
+
+        # One template per resource kind, applied in the order of k8s_immich_manifests: the NetworkPolicies first, so
+        # no pod ever starts unisolated; the claims and the Services before the routes and the Deployments. The
+        # manifests don't set the namespace: the task does. Same apply as roles/k8s/services/samplecontent.
+        - name: Apply the immich manifests
+          kubernetes.core.k8s:
+            namespace: "{{ k8s_immich_config.namespace }}"
+            definition: "{{ item }}"
+            apply: true
+            server_side_apply:
+              field_manager: autobott-k8s
+              force_conflicts: true
+            wait: true
+          loop: >-
+            {{ query('ansible.builtin.template', *k8s_immich_manifests)
+               | map('ansible.builtin.from_yaml_all') | map('list') | flatten(levels=1) }}
+          loop_control:
+            label: "{{ item.kind }}/{{ item.metadata.name }}"
+          vars:
+            k8s_immich_manifests:
+              - netpol.yaml.j2
+              - pvc.yaml.j2
+              - service.yaml.j2
+
+        # machine_learning: false drops its Deployment and Service from the templates: delete them (and the pod's
+        # model cache stays in cache_dir)
+        - name: Delete the machine learning when it's off
+          when: not k8s_immich_config.machine_learning
+          kubernetes.core.k8s:
+            api_version: "{{ item.api_version }}"
+            kind: "{{ item.kind }}"
+            namespace: "{{ k8s_immich_config.namespace }}"
+            name: machine-learning
+            state: absent
+          loop:
+            - api_version: apps/v1
+              kind: Deployment
+            - api_version: v1
+              kind: Service
+          loop_control:
+            label: "{{ item.kind }}/machine-learning"
+
+        - name: Immich's routes
+          ansible.builtin.import_role:
+            name: k8s_route
+          vars:
+            k8s_route_namespace: "{{ k8s_immich_config.namespace }}"
+            k8s_route_owner: immich
+            k8s_route_list: "{{ k8s_immich_routes }}"
+
+        # Valkey, the machine learning, then the server, which needs both as it starts: wait: true waits for each pod
+        - name: Apply the immich Deployments
+          kubernetes.core.k8s:
+            namespace: "{{ k8s_immich_config.namespace }}"
+            definition: "{{ item }}"
+            apply: true
+            server_side_apply:
+              field_manager: autobott-k8s
+              force_conflicts: true
+            wait: true
+            # first image pulls are large (machine learning: ~1.5 GB), and the server sets up its database on its
+            # first start
+            wait_timeout: 900
+          loop: >-
+            {{ query('ansible.builtin.template', 'deployment.yaml.j2')
+               | map('ansible.builtin.from_yaml_all') | map('list') | flatten(levels=1) }}
+          loop_control:
+            label: "{{ item.kind }}/{{ item.metadata.name }}"
+
+    # ==========================================================================================================
+    # Remove
+    # ==========================================================================================================
+    # The namespace first, with everything in it (immich, its routes) and its PersistentVolumes: its owner check fails
+    # a namespace that another role owns before anything is deleted. The host directories stay. Then the database's
+    # objects (the helper with no database: the login and the database stay in PostgreSQL with their data)
+    - name: Remove immich
+      when: k8s_immich_config.state == 'absent'
+      block:
+        - name: Delete the app's namespace
+          ansible.builtin.import_role:
+            name: k8s_namespace
+          vars:
+            k8s_namespace_name: "{{ k8s_immich_config.namespace }}"
+            k8s_namespace_owner: immich
+            k8s_namespace_state: absent
+
+        - name: Delete immich's database objects
+          ansible.builtin.import_role:
+            name: k8s_postgres
+          vars:
+            k8s_postgres_namespace: "{{ k8s_immich_config.namespace }}"
+            k8s_postgres_names: []

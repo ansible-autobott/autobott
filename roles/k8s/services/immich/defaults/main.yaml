@@ -1,0 +1,106 @@
+---
+# ============================================================================================================
+# Immich Role Defaults
+# ============================================================================================================
+# Immich (photos and videos) in its own namespace, with its own login: the server, its machine learning and a Redis
+# (Valkey) of its own, and its data in the shared PostgreSQL (the PostgreSQL helper, k8s_postgres). Immich needs the
+# VectorChord extension there: the cluster setting k8s.postgres.vectorchord must be on (foundation/postgres loads it).
+# The uploads and the caches stay in host directories that root turns into PersistentVolumes (the volumes helper,
+# k8s_volumes). Its addresses are its routes below. See About.md.
+#
+# Every variable starts with k8s_: this repo reads the same inventory as autobott, whose immich role uses
+# run_role_immich and immich for its install on the same hosts.
+
+# Role execution control
+run_role_k8s_immich: false
+
+# User configuration override (will be merged with k8s_immich_defaults)
+k8s_immich: {}
+
+# Default configuration structure
+k8s_immich_defaults:
+  # The namespace the app deploys into: the role makes it and claims it (the namespace helper, k8s_namespace). Also the
+  # name of its login and database on the shared PostgreSQL.
+  namespace: immich
+
+  # present, or absent to delete the namespace with everything in it, its routes and its PersistentVolumes, and its
+  # database objects. The host directories stay, and so do the database and its data in the shared PostgreSQL.
+  state: present
+
+  # Pod Security level enforced on the namespace: restricted, or baseline
+  pod_security: restricted
+
+  # The app's addresses (the route helper, k8s_route): one Ingress per route. Each route takes the fields
+  #   name               default immich: the Ingress's name, and the Service its paths go to
+  #   hosts              required: the hosts it answers on, e.g. [photos.example.com]
+  #   paths              default [{path: /}], each {path, service, port}
+  #   sso                default false: immich has its own login (and its apps use its API). true: behind the
+  #                      cluster's single sign-on too, which the mobile apps can't pass
+  #   sso_except_paths   path prefixes that skip the single sign-on (only with sso), default []
+  #   https_only         default false; true: only over HTTPS
+  #   tls                default host: a certificate from the cluster's issuer for the hosts; "off" (in quotes): the
+  #                      ingress controller's default certificate
+  #   link               default true: listed on the front page
+  #   title              its name there, default Immich
+  #   link_path          the path of its link there, default /
+  # A list: the inventory writes the whole route, e.g. routes: [{hosts: [photos.example.com]}]. []: no address.
+  routes:
+    - name: immich
+      hosts: []
+      title: Immich
+
+  # Tag of the ghcr.io/immich-app/immich-server and immich-machine-learning images (both the same release). Read
+  # immich's release notes before a new major version: they may need steps on the database.
+  version: v4.0.1
+
+  # docker.io/valkey/valkey image tag: immich's job queues. No persistence: the jobs that were queued at a restart are
+  # lost, immich queues them again on its next scans.
+  valkey_version: 9.2.2-alpine
+
+  # User and group immich (server and machine learning) runs as: the owner of the host directories. To read external
+  # libraries that only a media group can read, set gid to it (autobott's smbmedia: 800).
+  uid: 1000
+  gid: 1000
+
+  # Immich's uploads (originals, thumbnails, encoded videos, profile pictures, its database backups), mounted at /data.
+  # Root creates it, owned by uid:gid, mode 0750. Back it up: it holds the photos.
+  data_dir: /var/lib/autobott-k8s/immich/data
+  # Caches that only save work: the server's (subdirectory server, at /cache) and the machine learning models
+  # (subdirectory machine-learning, at /cache, downloaded on first use). Root creates it, owned by uid:gid.
+  cache_dir: /var/lib/autobott-k8s/immich/cache
+
+  # External libraries, mounted at their host path into the server: [{name, path, read_only: true, create: false}].
+  # Add them in immich (Administration, External libraries) with that path. Read-only unless read_only: false. They
+  # must exist, unless create: true (root then creates the directory, owned by uid:gid, mode 2770).
+  volumes: []
+
+  # Machine learning (smart search, faces, OCR): its own pod, which needs ~1-2 GiB of memory and downloads its models on
+  # first use. false: none, and immich turns those features off.
+  machine_learning: true
+
+  # IPs or CIDRs of the proxies immich trusts for the client's address (IMMICH_TRUSTED_PROXIES), e.g. k3s's pod
+  # network 10.42.0.0/16, where the ingress controller runs. Empty: none, immich logs the ingress controller's address.
+  trusted_proxies: ""
+
+  # Immich's log level: verbose, debug, log, warn or error
+  log_level: log
+
+  resources:
+    server:
+      requests:
+        cpu: 100m
+        memory: 512Mi
+      limits:
+        memory: 4Gi
+    machine_learning:
+      requests:
+        cpu: 100m
+        memory: 1Gi
+      limits:
+        memory: 4Gi
+    valkey:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+      limits:
+        memory: 256Mi

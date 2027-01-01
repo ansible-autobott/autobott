@@ -1,0 +1,293 @@
+---
+# ============================================================================================================
+# Vhosts Role
+# ============================================================================================================
+# Shared hosting: one namespace per tenant (k8s_vhosts.tenants), vhost-<tenant>, owned by this role. Merges the
+# settings, fills in each tenant's defaults from the role-wide ones, checks the present tenants, warns about the
+# tenant namespaces that no tenant names any more, then runs tenant.yaml once per tenant: its namespace, host folder,
+# databases, manifests, routes and site, or, with state: absent, their removal. See About.md.
+
+- name: Main vhosts deployment
+  tags:
+    - k8s-vhosts
+    - k8s_vhosts
+  when: run_role_k8s_vhosts | bool
+  block:
+    # no_log: the tenants' routes hold basic auth passwords
+    - name: Set merged vhosts configuration
+      ansible.builtin.set_fact:
+        k8s_vhosts_config: "{{ k8s_vhosts_defaults | combine(k8s_vhosts, recursive=true) }}"
+      no_log: true
+
+    - name: Fail if the state or the tenants are not valid
+      ansible.builtin.assert:
+        that:
+          - k8s_vhosts_config.state in ['present', 'absent']
+          - k8s_vhosts_config.tenants is mapping
+          - k8s_vhosts_config.tenants.values() | reject('none') | reject('mapping') | list | length == 0
+        fail_msg: >-
+          k8s_vhosts.state must be present or absent (got '{{ k8s_vhosts_config.state }}'), and k8s_vhosts.tenants a
+          mapping of tenant name to its settings, e.g. tenants: {acme: {uid: 10001, routes: [{hosts: [acme.com]}]}}.
+        quiet: true
+
+    # Each tenant over the role-wide defaults (image, resources, quota, php). The role's state: absent removes every
+    # tenant. no_log: the routes hold basic auth passwords, sftp the SFTP password.
+    - name: Fill in the defaults of each tenant
+      ansible.builtin.set_fact:
+        k8s_vhosts_tenants: >-
+          {%- set ns = namespace(tenants=[]) -%}
+          {%- for name, tenant in k8s_vhosts_config.tenants.items() -%}
+          {%-   set base = {'state': 'present', 'uid': none, 'image': k8s_vhosts_config.image, 'type': 'php',
+                            'document_root': '', 'mariadb': false, 'postgres': false, 'routes': [],
+                            'sftp': {'enabled': false, 'port': none, 'password': '', 'keys': [],
+                                     'resources': k8s_vhosts_config.sftp_resources},
+                            'resources': k8s_vhosts_config.resources, 'quota': k8s_vhosts_config.quota,
+                            'php': k8s_vhosts_config.php} -%}
+          {%-   set merged = base | combine(tenant | default({}, true), recursive=true) -%}
+          {%-   set ns.tenants = ns.tenants + [merged | combine({
+                  'name': name | string,
+                  'namespace': 'vhost-' ~ name,
+                  'image': merged.image or k8s_vhosts_config.image,
+                  'state': 'absent' if k8s_vhosts_config.state == 'absent' else merged.state})] -%}
+          {%- endfor -%}
+          {{ ns.tenants }}
+      no_log: true
+
+    # The namespace (vhost- and the name) is also the name of the tenant's databases and logins: never one of
+    # the database servers' own logins. Checked on absent too: it names the namespace that goes. These checks loop
+    # over the names, so that a failure never prints a tenant's routes or SFTP settings (passwords).
+    - name: Fail if a tenant's name or state is not valid
+      ansible.builtin.assert:
+        that:
+          - item is match('^[a-z0-9]([-a-z0-9]*[a-z0-9])?\Z')
+          - k8s_vhosts_t.namespace is match('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\Z')
+          - k8s_vhosts_t.namespace not in k8s_vhosts_reserved_names
+          - k8s_vhosts_t.state in ['present', 'absent']
+        fail_msg: >-
+          k8s_vhosts.tenants: the tenant '{{ item }}' needs a name of lowercase letters, digits and -, so that its
+          namespace '{{ k8s_vhosts_t.namespace }}' is a DNS label (at most 63 characters) and not one of the database
+          servers' own logins ({{ k8s_vhosts_reserved_names | join(', ') }}), and state present or absent (got
+          '{{ k8s_vhosts_t.state }}').
+        quiet: true
+      loop: "{{ k8s_vhosts_tenants | map(attribute='name') | list }}"
+      vars:
+        k8s_vhosts_t: "{{ k8s_vhosts_tenants | selectattr('name', 'equalto', item) | first }}"
+        k8s_vhosts_reserved_names: [postgres, app, streaming_replica, root, mysql, mariadb.sys, mariadb]
+
+    # Not checked on absent: removing a tenant needs none of its other settings. The route helper checks the rest of
+    # each route.
+    - name: Check the present tenants
+      vars:
+        k8s_vhosts_present: "{{ k8s_vhosts_tenants | selectattr('state', 'equalto', 'present') | list }}"
+        k8s_vhosts_sftp: "{{ k8s_vhosts_present | selectattr('sftp.enabled') | list }}"
+        k8s_vhosts_t: "{{ k8s_vhosts_tenants | selectattr('name', 'equalto', item) | first }}"
+      block:
+        - name: Fail if a tenant's settings are not valid
+          ansible.builtin.assert:
+            that:
+              - k8s_vhosts_t.uid is integer and k8s_vhosts_t.uid is not boolean and k8s_vhosts_t.uid >= 10000
+              - k8s_vhosts_t.type in ['php', 'static', 'spa']
+              - k8s_vhosts_t.image is string and k8s_vhosts_t.image | length > 0
+              - k8s_vhosts_t.document_root is string
+              - >-
+                k8s_vhosts_t.document_root == ''
+                or (k8s_vhosts_t.document_root is match('^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*\Z')
+                    and k8s_vhosts_t.document_root.split('/') | select('in', ['.', '..']) | list | length == 0)
+              - k8s_vhosts_t.mariadb is boolean
+              - k8s_vhosts_t.postgres is boolean
+              - k8s_vhosts_t.routes is sequence and k8s_vhosts_t.routes is not string
+              - k8s_vhosts_t.routes is not mapping
+              - k8s_vhosts_t.routes | length > 0
+              - k8s_vhosts_t.routes | reject('mapping') | list | length == 0
+              - k8s_vhosts_t.routes | rejectattr('hosts', 'defined') | list | length == 0
+              - k8s_vhosts_t.routes | map(attribute='hosts') | reject | list | length == 0
+              - k8s_vhosts_t.sftp is mapping and k8s_vhosts_t.sftp.enabled is boolean
+              - k8s_vhosts_t.php.memory_limit | string is match('^(-1|[0-9]+[KMG]?)\Z')
+              - k8s_vhosts_t.php.upload_max_filesize | string is match('^[0-9]+[KMG]?\Z')
+              - k8s_vhosts_t.php.post_max_size | string is match('^[0-9]+[KMG]?\Z')
+              - k8s_vhosts_t.php.pm in ['ondemand', 'dynamic', 'static']
+              - k8s_vhosts_t.php.pm_max_children is integer and k8s_vhosts_t.php.pm_max_children > 0
+              - k8s_vhosts_t.resources is mapping and k8s_vhosts_t.quota is mapping
+            fail_msg: >-
+              k8s_vhosts.tenants.{{ item }}: uid must be an integer of at least 10000 (got
+              {{ k8s_vhosts_t.uid | to_json }}), type php, static or spa (got {{ k8s_vhosts_t.type | to_json }}), image
+              an image reference, document_root "" or a relative folder without . or .. (got
+              {{ k8s_vhosts_t.document_root | to_json }}), mariadb, postgres and sftp.enabled true or false without
+              quotes, routes a list of at least one route, each with its hosts (e.g. routes: [{hosts: [example.com]}]),
+              php.memory_limit, upload_max_filesize and post_max_size sizes like 64M, php.pm ondemand, dynamic or
+              static, and php.pm_max_children a positive integer.
+            quiet: true
+          loop: "{{ k8s_vhosts_present | map(attribute='name') | list }}"
+
+        # No loop over the tenants with their settings: a failure prints the name only, never the password
+        - name: Fail if a tenant's SFTP login is not valid
+          ansible.builtin.assert:
+            that:
+              - k8s_vhosts_t.sftp.password is string
+              - k8s_vhosts_t.sftp['keys'] is sequence and k8s_vhosts_t.sftp['keys'] is not string
+              - k8s_vhosts_t.sftp['keys'] is not mapping
+              - k8s_vhosts_t.sftp['keys'] | reject('string') | list | length == 0
+              - >-
+                k8s_vhosts_t.sftp['keys'] | map('trim')
+                | reject('match', '^(ssh-|ecdsa-|sk-)[-a-z0-9@.]+ [A-Za-z0-9+/=]+( [^\n]*)?\Z') | list | length == 0
+              - k8s_vhosts_t.sftp.password | length > 0 or k8s_vhosts_t.sftp['keys'] | length > 0
+              - k8s_vhosts_t.sftp.resources is mapping
+            fail_msg: >-
+              k8s_vhosts.tenants.{{ item }}.sftp: a password (a string, from the inventory secrets), keys (a list of
+              public keys, one line each, e.g. "ssh-ed25519 AAAA... me@laptop"), or both, and resources a mapping.
+            quiet: true
+          loop: "{{ k8s_vhosts_sftp | map(attribute='name') | list }}"
+
+        # A quota on requests.cpu, limits.memory, ... refuses every pod that doesn't set that value: the site's, and
+        # the SFTP server's with sftp.enabled
+        - name: Fail if the quota limits a resource that the site or the SFTP server doesn't set
+          ansible.builtin.assert:
+            that:
+              - k8s_vhosts_unset | length == 0
+            fail_msg: >-
+              k8s_vhosts.tenants.{{ item }}: its quota limits {{ k8s_vhosts_unset | join(', ') }}, so every pod of the
+              namespace must set it, but its resources (or sftp.resources) don't. Set them there, or drop them from
+              quota.
+            quiet: true
+          loop: "{{ k8s_vhosts_present | map(attribute='name') | list }}"
+          vars:
+            k8s_vhosts_unset: >-
+              {%- set ns = namespace(unset=[]) -%}
+              {%- set pods = [k8s_vhosts_t.resources]
+                             + ([k8s_vhosts_t.sftp.resources] if k8s_vhosts_t.sftp.enabled else []) -%}
+              {%- for key in k8s_vhosts_t.quota if key is match('^(requests|limits)\.') -%}
+              {%-   set kind, res = key.split('.', 1) -%}
+              {%-   for resources in pods -%}
+              {%-     if (resources[kind] | default({}, true))[res] is not defined and key not in ns.unset -%}
+              {%-       set ns.unset = ns.unset + [key] -%}
+              {%-     endif -%}
+              {%-   endfor -%}
+              {%- endfor -%}
+              {{ ns.unset }}
+
+        # Files the site writes belong to its uid: two tenants on one uid could read and change each other's
+        - name: Fail if two tenants share a uid
+          ansible.builtin.assert:
+            that:
+              - k8s_vhosts_uids | unique | length == k8s_vhosts_uids | length
+            fail_msg: >-
+              k8s_vhosts.tenants: every present tenant needs a uid of its own, got
+              {{ k8s_vhosts_present | map(attribute='name') | zip(k8s_vhosts_uids) | map('join', ': ') | join(', ') }}.
+            quiet: true
+          vars:
+            k8s_vhosts_uids: "{{ k8s_vhosts_present | map(attribute='uid') | list }}"
+
+        - name: Fail if the SFTP ports are not valid or not unique
+          ansible.builtin.assert:
+            that:
+              - k8s_vhosts_ports | select('integer') | reject('boolean') | select('ge', 1024) | select('le', 65535)
+                | list | length == k8s_vhosts_ports | length
+              - k8s_vhosts_ports | unique | length == k8s_vhosts_ports | length
+            fail_msg: >-
+              k8s_vhosts.tenants: every tenant with sftp.enabled needs a port of its own between 1024 and 65535, got
+              {{ k8s_vhosts_sftp | map(attribute='name') | zip(k8s_vhosts_ports) | map('join', ': ') | join(', ') }}.
+            quiet: true
+          vars:
+            k8s_vhosts_ports: "{{ k8s_vhosts_sftp | map(attribute='sftp.port') | list }}"
+
+    # A tenant dropped from the inventory without state: absent is left as it is (its site keeps running): removing it
+    # takes state: absent. Read only.
+    - name: Find the tenant namespaces
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: Namespace
+        label_selectors:
+          - autobott-k8s/owner=vhosts
+      register: k8s_vhosts_namespaces
+      module_defaults:
+        group/kubernetes.core.k8s: "{{ k8s_admin_access }}"
+
+    - name: Warn about the tenant namespaces that no tenant names
+      when: k8s_vhosts_orphans | length > 0
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: the namespace(s) {{ k8s_vhosts_orphans | join(', ') }} belong to vhosts, but no tenant names them:
+          left as they are, their sites keep running. To remove one, list it in k8s_vhosts.tenants with state: absent.
+      vars:
+        k8s_vhosts_orphans: >-
+          {{ k8s_vhosts_namespaces.resources | map(attribute='metadata.name') | list
+             | difference(k8s_vhosts_tenants | map(attribute='namespace') | list) }}
+
+    # The public entry, for the sites' egress rules (netpol.yaml.j2): a site may call its own domain, but only through
+    # the public side, like any internet client. Read once for all tenants, only when one is present. Read only.
+    - name: Find the public entry of the cluster for the sites' self-calls
+      when: k8s_vhosts_tenants | selectattr('state', 'equalto', 'present') | list | length > 0
+      module_defaults:
+        group/kubernetes.core.k8s: "{{ k8s_admin_access }}"
+      block:
+        - name: Find the nodes
+          kubernetes.core.k8s_info:
+            api_version: v1
+            kind: Node
+          register: k8s_vhosts_nodes
+
+        - name: Find the ingress controller's pods
+          kubernetes.core.k8s_info:
+            api_version: v1
+            kind: Pod
+            namespace: "{{ k8s_config.ingress.namespace }}"
+            label_selectors: "{{ k8s_config.ingress.pod_labels.items() | map('join', '=') | list }}"
+          register: k8s_vhosts_ingress_pods
+
+        - name: Find the Services of the ingress controller's namespace
+          kubernetes.core.k8s_info:
+            api_version: v1
+            kind: Service
+            namespace: "{{ k8s_config.ingress.namespace }}"
+          register: k8s_vhosts_ingress_services
+
+        # The nodes' IPv4 addresses (the pods have no IPv6), which the sites may not reach. The controller's container
+        # ports behind 80 and 443: the target ports (a number or a port name) of its Services' ports 80 and 443. A
+        # connection to a node on 80/443 is rewritten to them before the NetworkPolicy sees it (see About.md,
+        # "Network").
+        - name: Set the nodes' addresses and the ingress controller's ports
+          ansible.builtin.set_fact:
+            k8s_vhosts_node_ips: >-
+              {{ k8s_vhosts_nodes.resources | map(attribute='status.addresses') | flatten
+                 | selectattr('type', 'in', ['InternalIP', 'ExternalIP']) | map(attribute='address')
+                 | reject('search', ':') | unique | sort }}
+            k8s_vhosts_ingress_ports: >-
+              {%- set ns = namespace(ports=[]) -%}
+              {%- set pod_labels = (k8s_vhosts_ingress_pods.resources | first | default({})).metadata.labels
+                                   | default({}) -%}
+              {%- for svc in k8s_vhosts_ingress_services.resources -%}
+              {%-   set selector = svc.spec.selector | default({}, true) -%}
+              {#-   the Service selects the controller's pods: its selector is part of their labels -#}
+              {%-   if selector and pod_labels | combine(selector) == pod_labels -%}
+              {%-     for p in svc.spec.ports | default([]) if p.port in [80, 443] -%}
+              {%-       set ns.ports = ns.ports + [p.targetPort | default(p.port)] -%}
+              {%-     endfor -%}
+              {%-   endif -%}
+              {%- endfor -%}
+              {{ ns.ports | unique | list }}
+
+        # An empty port list in a NetworkPolicy means every port: never render one
+        - name: Fail if the nodes' addresses or the ingress controller's ports were not found
+          ansible.builtin.assert:
+            that:
+              - k8s_vhosts_node_ips | length > 0
+              - k8s_vhosts_ingress_ports | length > 0
+            fail_msg: >-
+              The sites' egress rules need the nodes' IPv4 addresses (got {{ k8s_vhosts_node_ips | to_json }}) and
+              the ingress controller's pods (k8s.ingress: namespace {{ k8s_config.ingress.namespace }}, labels
+              {{ k8s_config.ingress.pod_labels | to_json }}) behind a Service on port 80 or 443 (got the target ports
+              {{ k8s_vhosts_ingress_ports | to_json }}).
+            quiet: true
+
+    # One run of tenant.yaml per tenant, its helpers imported in it with the tenant's values
+    - name: Deploy or remove each tenant
+      ansible.builtin.include_tasks:
+        file: tenant.yaml
+        apply:
+          tags:
+            - k8s-vhosts
+            - k8s_vhosts
+      loop: "{{ k8s_vhosts_tenants }}"
+      loop_control:
+        loop_var: k8s_vhosts_tenant
+        label: "{{ k8s_vhosts_tenant.name }} ({{ k8s_vhosts_tenant.state }})"

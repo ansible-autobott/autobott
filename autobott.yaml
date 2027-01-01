@@ -210,6 +210,43 @@
     # identity provider (OIDC, SAML) with its own login, for the apps that sign in with it
     - k8s/foundation/zitadel
 
+    # ===============  Services: media  =============== #
+    # the apps that find and download media, and the library people watch. transmission before servarr: servarr's
+    # post setup adds it to the *arrs as their download client
+    - k8s/services/transmission
+    - k8s/services/servarr
+    - k8s/services/jellyfin
+
+    # ===============  Services: hosting  =============== #
+    # shared hosting: one namespace per tenant, each with its site, host folder, databases and routes
+    - k8s/services/vhosts
+
+    # ===============  Services: web apps  =============== #
+    # music server (SQLite)
+    - k8s/services/aether
+    # personal landing page: a placeholder until its image is published
+    - k8s/services/dashi
+    # wiki, on the shared PostgreSQL
+    - k8s/services/docmost
+    # personal finance: a placeholder until its image is published
+    - k8s/services/etnafinance
+    # photos and videos, on the shared PostgreSQL with VectorChord (k8s.postgres.vectorchord)
+    - k8s/services/immich
+
+    # ===============  Services: games  =============== #
+    # Minecraft Java server, on a port of the node of its own (a LoadBalancer Service, published by k3s's ServiceLB)
+    - k8s/services/minecraft
+
+    # ===============  Services: monitoring  =============== #
+    # Prometheus, Alertmanager and Grafana: the node (from the kubelet), the pods (kube-state-metrics) and the request
+    # traffic (the ingress controller), Grafana behind the single sign-on
+    - k8s/services/monitoring
+
+    # ===============  Services: front page  =============== #
+    # the cluster's front page, with links to the apps: it reads them from the Ingresses of the cluster labelled
+    # autobott-k8s/link, so it runs last, after every role that applies routes
+    - k8s/services/samplecontent
+
 #============================================================================================================
 # Linux Desktop
 #============================================================================================================

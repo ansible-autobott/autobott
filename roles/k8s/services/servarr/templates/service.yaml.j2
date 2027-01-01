@@ -1,0 +1,18 @@
+{% for app in k8s_servarr_present %}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ app }}
+  labels:
+    # no login of its own: the route helper (k8s_route) refuses a route to it without sso
+    autobott-k8s/sso: required
+spec:
+  selector:
+    app.kubernetes.io/name: {{ app }}
+  ports:
+    # on the app's own port: other apps reach it at <app>.<namespace>:<port>, the URL they would use on a host
+    - name: http
+      port: {{ k8s_servarr_config.apps[app].port }}
+      targetPort: http
+{% endfor %}

@@ -1,0 +1,11 @@
+---
+# What all the tenant's pods together may ask for (quota). Quoted: the API keeps quantities as strings.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: tenant
+spec:
+  hard:
+{% for key, value in k8s_vhosts_tenant.quota.items() %}
+    {{ key }}: "{{ value }}"
+{% endfor %}

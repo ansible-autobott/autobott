@@ -1,0 +1,251 @@
+---
+# ============================================================================================================
+# One tenant (k8s_vhosts_tenant, filled in by main.yaml), run once per tenant
+# ============================================================================================================
+# present: the namespace (claimed for vhosts), the host folder as the volume data, the databases, the SFTP host key,
+# the NetworkPolicies, the ResourceQuota, the nginx ConfigMap, the SFTP Secret, the claim and the Services, then the
+# routes, then the site's Deployment and the SFTP server's (or, without sftp.enabled, the SFTP server's removal).
+# absent: the namespace with everything in it and its volume, then the database objects; the host folder and the
+# databases' data stay. The helpers are imported here, so each run of this file imports them with this tenant's values.
+
+# ==========================================================================================================
+# Deploy
+# ==========================================================================================================
+- name: Deploy the tenant {{ k8s_vhosts_tenant.name }}
+  when: k8s_vhosts_tenant.state == 'present'
+  module_defaults:
+    group/kubernetes.core.k8s: "{{ k8s_admin_access }}"
+  block:
+    # The defaults of a route that the inventory may leave out: named after the tenant, to the site's Service web
+    # (unless a redirect), a certificate for its hosts; on the front page by the helper's default (link: true).
+    # no_log: basic auth.
+    - name: Set the routes with their defaults of {{ k8s_vhosts_tenant.name }}
+      ansible.builtin.set_fact:
+        k8s_vhosts_routes: >-
+          {%- set ns = namespace(routes=[]) -%}
+          {%- for route in k8s_vhosts_tenant.routes -%}
+          {%-   set filled = {'name': k8s_vhosts_tenant.name, 'tls': 'host'} | combine(route) -%}
+          {%-   if filled.redirect | default(none) is none -%}
+          {%-     set paths = [] -%}
+          {%-     for p in filled.paths | default([{'path': '/'}]) -%}
+          {%-       set _ = paths.append({'service': 'web', 'port': 'http'} | combine(p)) -%}
+          {%-     endfor -%}
+          {%-     set filled = filled | combine({'paths': paths}) -%}
+          {%-   endif -%}
+          {%-   set ns.routes = ns.routes + [filled] -%}
+          {%- endfor -%}
+          {{ ns.routes }}
+      no_log: true
+
+    - name: The namespace of {{ k8s_vhosts_tenant.name }}
+      ansible.builtin.import_role:
+        name: k8s_namespace
+      vars:
+        k8s_namespace_name: "{{ k8s_vhosts_tenant.namespace }}"
+        k8s_namespace_owner: vhosts
+        k8s_namespace_pod_security: restricted
+
+    # The site's files, owned by the tenant's uid; with document_root, that folder too
+    - name: Reserve as a PersistentVolume the host folder of {{ k8s_vhosts_tenant.name }}
+      ansible.builtin.import_role:
+        name: k8s_volumes
+      vars:
+        k8s_volumes_namespace: "{{ k8s_vhosts_tenant.namespace }}"
+        k8s_volumes_list:
+          - name: data
+            path: "{{ k8s_vhosts_config.data_dir }}/{{ k8s_vhosts_tenant.name }}"
+            owner: "{{ k8s_vhosts_tenant.uid }}"
+            group: "{{ k8s_vhosts_tenant.uid }}"
+            mode: "0750"
+            subdirs: "{{ [k8s_vhosts_tenant.document_root] if k8s_vhosts_tenant.document_root else [] }}"
+
+    # At most one database of each kind, named after the tenant's namespace (vhost-<tenant>): the login, the database
+    # and the Secret <namespace>-mariadb / <namespace>-postgres. [] deletes the objects of one the tenant had (the data
+    # stays).
+    - name: The MariaDB database of {{ k8s_vhosts_tenant.name }}
+      ansible.builtin.import_role:
+        name: k8s_mariadb
+      vars:
+        k8s_mariadb_namespace: "{{ k8s_vhosts_tenant.namespace }}"
+        k8s_mariadb_names: "{{ [k8s_vhosts_tenant.namespace] if k8s_vhosts_tenant.mariadb else [] }}"
+
+    - name: The PostgreSQL database of {{ k8s_vhosts_tenant.name }}
+      ansible.builtin.import_role:
+        name: k8s_postgres
+      vars:
+        k8s_postgres_namespace: "{{ k8s_vhosts_tenant.namespace }}"
+        k8s_postgres_names: "{{ [k8s_vhosts_tenant.namespace] if k8s_vhosts_tenant.postgres else [] }}"
+
+    # The helpers above write them. Without one the site's pod would never start. no_log: the Secrets hold the
+    # database passwords. Not in check mode: the helpers' dry run doesn't write them.
+    - name: Find the database Secrets of {{ k8s_vhosts_tenant.name }}
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: Secret
+        namespace: "{{ k8s_vhosts_tenant.namespace }}"
+        name: "{{ k8s_vhosts_tenant.namespace }}-{{ item }}"
+      loop: >-
+        {{ (['mariadb'] if k8s_vhosts_tenant.mariadb else [])
+           + (['postgres'] if k8s_vhosts_tenant.postgres else []) }}
+      register: k8s_vhosts_database_secrets
+      no_log: true
+
+    - name: Fail if a database Secret is missing in {{ k8s_vhosts_tenant.name }}
+      when: not ansible_check_mode
+      ansible.builtin.assert:
+        that:
+          - k8s_vhosts_database_secrets.results | rejectattr('resources') | list | length == 0
+        fail_msg: >-
+          A database Secret of the tenant {{ k8s_vhosts_tenant.name }} ({{ k8s_vhosts_tenant.namespace }}-mariadb or
+          {{ k8s_vhosts_tenant.namespace }}-postgres) is missing, though the database helpers (k8s_mariadb, k8s_postgres)
+          write them just before: look at their tasks above and at the shared database servers.
+        quiet: true
+
+    # The SFTP server's host key: clients remember it, so the role makes it once and reads it back from the Secret sftp
+    # on later runs. One per tenant: the tenant can read it in its own pod (no chroot). A new one comes only after the
+    # Secret is gone (sftp turned off, or the tenant removed). no_log: the private key.
+    - name: Find the SFTP host key of {{ k8s_vhosts_tenant.name }}
+      when: k8s_vhosts_tenant.sftp.enabled
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: Secret
+        namespace: "{{ k8s_vhosts_tenant.namespace }}"
+        name: sftp
+      register: k8s_vhosts_sftp_secret
+      no_log: true
+
+    - name: Read the SFTP host key of {{ k8s_vhosts_tenant.name }}
+      when: k8s_vhosts_tenant.sftp.enabled
+      ansible.builtin.set_fact:
+        k8s_vhosts_sftp_host_key: >-
+          {{ ((k8s_vhosts_sftp_secret.resources | first).data.ssh_host_ed25519_key | default('') | b64decode)
+             if k8s_vhosts_sftp_secret.resources else '' }}
+      no_log: true
+
+    # On the machine that runs Ansible, not on the cluster's host: autobott-k8s only talks to the cluster's API.
+    # ssh-keygen comes with any Linux or macOS. Also in check mode: it changes nothing.
+    - name: Generate, the first time, the SFTP host key of {{ k8s_vhosts_tenant.name }}
+      when: k8s_vhosts_tenant.sftp.enabled and k8s_vhosts_sftp_host_key | length == 0
+      delegate_to: localhost
+      become: false
+      ansible.builtin.shell:
+        cmd: >-
+          set -e;
+          dir=$(mktemp -d);
+          trap 'rm -rf "$dir"' EXIT;
+          ssh-keygen -q -t ed25519 -N '' -C 'sftp {{ k8s_vhosts_tenant.name }}' -f "$dir/key";
+          cat "$dir/key"
+        executable: /bin/sh
+      register: k8s_vhosts_sftp_host_key_new
+      changed_when: false
+      check_mode: false
+      no_log: true
+
+    # stdout loses the key file's last newline, which OpenSSH wants
+    - name: Keep the new SFTP host key of {{ k8s_vhosts_tenant.name }}
+      when: k8s_vhosts_tenant.sftp.enabled and k8s_vhosts_sftp_host_key | length == 0
+      ansible.builtin.set_fact:
+        k8s_vhosts_sftp_host_key: "{{ k8s_vhosts_sftp_host_key_new.stdout ~ '\n' }}"
+      no_log: true
+
+    # One template per resource kind, applied in the order of k8s_vhosts_manifests: the NetworkPolicies first, so the
+    # site never starts unisolated; the quota before any pod; the ConfigMap, the Secret, the claim and the Services
+    # before the routes and the Deployments. The manifests don't set the namespace: the task does. Same apply as
+    # roles/k8s/services/samplecontent. no_log: the Secret sftp holds the SFTP password's hash and the host key.
+    - name: Apply the manifests of {{ k8s_vhosts_tenant.name }}
+      kubernetes.core.k8s:
+        namespace: "{{ k8s_vhosts_tenant.namespace }}"
+        definition: "{{ item }}"
+        apply: true
+        server_side_apply:
+          field_manager: autobott-k8s
+          force_conflicts: true
+        wait: true
+      loop: >-
+        {{ query('ansible.builtin.template', *k8s_vhosts_manifests)
+           | map('ansible.builtin.from_yaml_all') | map('list') | flatten(levels=1) }}
+      loop_control:
+        label: "{{ item.kind }}/{{ item.metadata.name }}"
+      no_log: "{{ item.kind == 'Secret' }}"
+      vars:
+        k8s_vhosts_manifests:
+          - netpol.yaml.j2
+          - resourcequota.yaml.j2
+          - configmap.yaml.j2
+          - secret.yaml.j2
+          - pvc.yaml.j2
+          - service.yaml.j2
+
+    - name: The routes of {{ k8s_vhosts_tenant.name }}
+      ansible.builtin.import_role:
+        name: k8s_route
+      vars:
+        k8s_route_namespace: "{{ k8s_vhosts_tenant.namespace }}"
+        k8s_route_owner: vhosts
+        k8s_route_list: "{{ k8s_vhosts_routes }}"
+
+    # The site, and the SFTP server with sftp.enabled. wait: true waits for their pods.
+    - name: Apply the site of {{ k8s_vhosts_tenant.name }}
+      kubernetes.core.k8s:
+        namespace: "{{ k8s_vhosts_tenant.namespace }}"
+        definition: "{{ item }}"
+        apply: true
+        server_side_apply:
+          field_manager: autobott-k8s
+          force_conflicts: true
+        wait: true
+        # first image pulls are large
+        wait_timeout: 600
+      loop: >-
+        {{ query('ansible.builtin.template', 'deployment.yaml.j2')
+           | map('ansible.builtin.from_yaml_all') | map('list') | flatten(levels=1) }}
+      loop_control:
+        label: "{{ item.kind }}/{{ item.metadata.name }}"
+
+    # Without sftp.enabled: no SFTP server (the server first, then its Service and Secret). Nothing to do when there
+    # was none.
+    - name: Without sftp, delete the SFTP server of {{ k8s_vhosts_tenant.name }}
+      when: not k8s_vhosts_tenant.sftp.enabled
+      kubernetes.core.k8s:
+        api_version: "{{ item.api_version }}"
+        kind: "{{ item.kind }}"
+        namespace: "{{ k8s_vhosts_tenant.namespace }}"
+        name: sftp
+        state: absent
+        wait: true
+      loop:
+        - {api_version: apps/v1, kind: Deployment}
+        - {api_version: v1, kind: Service}
+        - {api_version: v1, kind: Secret}
+      loop_control:
+        label: "{{ item.kind }}/sftp"
+
+# ==========================================================================================================
+# Remove
+# ==========================================================================================================
+# The namespace with everything in it (site, routes, certificates) and its volume, then the database objects (the
+# namespace helper's owner check runs first: never another role's namespace). The host folder and the data stay.
+- name: Remove the tenant {{ k8s_vhosts_tenant.name }}
+  when: k8s_vhosts_tenant.state == 'absent'
+  block:
+    - name: Delete the namespace of {{ k8s_vhosts_tenant.name }}
+      ansible.builtin.import_role:
+        name: k8s_namespace
+      vars:
+        k8s_namespace_name: "{{ k8s_vhosts_tenant.namespace }}"
+        k8s_namespace_owner: vhosts
+        k8s_namespace_state: absent
+
+    - name: Delete the MariaDB database objects of {{ k8s_vhosts_tenant.name }}
+      ansible.builtin.import_role:
+        name: k8s_mariadb
+      vars:
+        k8s_mariadb_namespace: "{{ k8s_vhosts_tenant.namespace }}"
+        k8s_mariadb_names: []
+
+    - name: Delete the PostgreSQL database objects of {{ k8s_vhosts_tenant.name }}
+      ansible.builtin.import_role:
+        name: k8s_postgres
+      vars:
+        k8s_postgres_namespace: "{{ k8s_vhosts_tenant.namespace }}"
+        k8s_postgres_names: []

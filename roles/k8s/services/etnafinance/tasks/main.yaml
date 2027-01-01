@@ -1,0 +1,130 @@
+---
+# ============================================================================================================
+# Etna Finance Role
+# ============================================================================================================
+# A placeholder for etna-finance until it publishes a container image: nginx serving a static page from a ConfigMap,
+# behind a ClusterIP Service, in its own namespace (k8s_etnafinance.namespace). Root makes the namespace and claims it
+# for this role (the namespace helper, k8s_namespace), applies the NetworkPolicy, the ConfigMap and the Service, then
+# the routes (the route helper, k8s_route), then the Deployment. state: absent deletes the namespace. See About.md.
+
+- name: Main etnafinance deployment
+  tags:
+    - k8s-etnafinance
+    - k8s_etnafinance
+  when: run_role_k8s_etnafinance | bool
+  block:
+    - name: Set merged etnafinance configuration
+      ansible.builtin.set_fact:
+        k8s_etnafinance_config: "{{ k8s_etnafinance_defaults | combine(k8s_etnafinance, recursive=true) }}"
+
+    - name: Fail if the state is not valid
+      ansible.builtin.assert:
+        that:
+          - k8s_etnafinance_config.state in ['present', 'absent']
+        fail_msg: "k8s_etnafinance.state must be present or absent (got '{{ k8s_etnafinance_config.state }}')."
+        quiet: true
+
+    # Not checked on absent. The route helper checks the rest of each route. The hosts default to none: a route
+    # without one would be the cluster's catch-all, which is the front page's.
+    - name: Fail if a route is not a mapping or has no host
+      when: k8s_etnafinance_config.state == 'present'
+      ansible.builtin.assert:
+        that:
+          - k8s_etnafinance_config.routes is sequence and k8s_etnafinance_config.routes is not string
+          - k8s_etnafinance_config.routes is not mapping
+          - k8s_etnafinance_config.routes | reject('mapping') | list | length == 0
+          - k8s_etnafinance_config.routes | rejectattr('hosts', 'defined') | list | length == 0
+          - k8s_etnafinance_config.routes | map(attribute='hosts') | reject | list | length == 0
+        fail_msg: >-
+          k8s_etnafinance.routes must be a list of routes, each with its hosts, e.g. routes: [{hosts:
+          [finance.example.com]}] ([]: no address), got {{ k8s_etnafinance_config.routes | to_json }}.
+        quiet: true
+
+    # ==========================================================================================================
+    # Deploy
+    # ==========================================================================================================
+    - name: Deploy etnafinance
+      when: k8s_etnafinance_config.state == 'present'
+      module_defaults:
+        group/kubernetes.core.k8s: "{{ k8s_admin_access }}"
+      block:
+        # The defaults of a route that the inventory may leave out
+        - name: Set the routes with their defaults
+          ansible.builtin.set_fact:
+            k8s_etnafinance_routes: >-
+              {%- set ns = namespace(routes=[]) -%}
+              {%- for route in k8s_etnafinance_config.routes -%}
+              {%-   set ns.routes = ns.routes + [{'name': 'etnafinance', 'sso': false, 'tls': 'host',
+                                                  'title': 'Etna Finance'} | combine(route)] -%}
+              {%- endfor -%}
+              {{ ns.routes }}
+
+        - name: The app's namespace
+          ansible.builtin.import_role:
+            name: k8s_namespace
+          vars:
+            k8s_namespace_name: "{{ k8s_etnafinance_config.namespace }}"
+            k8s_namespace_owner: etnafinance
+            k8s_namespace_pod_security: "{{ k8s_etnafinance_config.pod_security }}"
+
+        # One template per resource kind, applied in the order of k8s_etnafinance_manifests: the NetworkPolicy first,
+        # the ConfigMap before the Deployment that mounts it, the Service before the routes that name it. Same apply as
+        # roles/k8s/services/samplecontent.
+        - name: Apply the etnafinance manifests
+          kubernetes.core.k8s:
+            namespace: "{{ k8s_etnafinance_config.namespace }}"
+            definition: "{{ item }}"
+            apply: true
+            server_side_apply:
+              field_manager: autobott-k8s
+              force_conflicts: true
+            wait: true
+          loop: >-
+            {{ query('ansible.builtin.template', *k8s_etnafinance_manifests)
+               | map('ansible.builtin.from_yaml_all') | map('list') | flatten(levels=1) }}
+          loop_control:
+            label: "{{ item.kind }}/{{ item.metadata.name }}"
+          vars:
+            k8s_etnafinance_manifests:
+              - netpol.yaml.j2
+              - configmap.yaml.j2
+              - service.yaml.j2
+
+        - name: Etna Finance's routes
+          ansible.builtin.import_role:
+            name: k8s_route
+          vars:
+            k8s_route_namespace: "{{ k8s_etnafinance_config.namespace }}"
+            k8s_route_owner: etnafinance
+            k8s_route_list: "{{ k8s_etnafinance_routes }}"
+
+        # wait: true waits for its pod
+        - name: Apply the etnafinance Deployment
+          kubernetes.core.k8s:
+            namespace: "{{ k8s_etnafinance_config.namespace }}"
+            definition: "{{ item }}"
+            apply: true
+            server_side_apply:
+              field_manager: autobott-k8s
+              force_conflicts: true
+            wait: true
+          loop: >-
+            {{ query('ansible.builtin.template', 'deployment.yaml.j2')
+               | map('ansible.builtin.from_yaml_all') | map('list') | flatten(levels=1) }}
+          loop_control:
+            label: "{{ item.kind }}/{{ item.metadata.name }}"
+
+    # ==========================================================================================================
+    # Remove
+    # ==========================================================================================================
+    # The namespace with everything in it, its routes too
+    - name: Remove etnafinance
+      when: k8s_etnafinance_config.state == 'absent'
+      block:
+        - name: Delete the app's namespace
+          ansible.builtin.import_role:
+            name: k8s_namespace
+          vars:
+            k8s_namespace_name: "{{ k8s_etnafinance_config.namespace }}"
+            k8s_namespace_owner: etnafinance
+            k8s_namespace_state: absent

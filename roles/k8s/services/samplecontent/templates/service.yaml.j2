@@ -1,0 +1,12 @@
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: samplecontent
+spec:
+  selector:
+    app.kubernetes.io/name: samplecontent
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

@@ -1,0 +1,40 @@
+{#
+  Always rendered, also with no app present. A policy without ingress rules lets nothing in. Not ingress: [], which the
+  API server drops: server-side apply would change it again on every run.
+#}
+---
+# The ingress controller may reach the apps
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ingress-controller
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+{% if k8s_servarr_present %}
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ k8s_config.ingress.namespace }}
+          podSelector:
+            matchLabels: {{ k8s_config.ingress.pod_labels | to_json }}
+      ports:
+{% for app in k8s_servarr_present %}
+        - port: {{ k8s_servarr_config.apps[app].port }}
+{% endfor %}
+{% endif %}
+---
+# The apps reach each other: prowlarr pushes indexers to the others, they search through it
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-same-namespace
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector: {}

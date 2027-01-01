@@ -1,0 +1,9 @@
+{% set am = k8s_monitoring_config.alertmanager %}
+{% set config = {
+  'route': {'receiver': 'null', 'group_by': ['alertname', 'namespace'], 'routes': am.routes},
+  'receivers': [{'name': 'null'}] + am.receivers,
+  'inhibit_rules': am.inhibit_rules,
+} %}
+# Alertmanager's configuration, rendered by autobott-k8s (services/monitoring) from k8s_monitoring.alertmanager: every
+# alert goes to the receiver "null" (nowhere) unless one of the routes matches
+{{ config | to_nice_yaml(indent=2) }}

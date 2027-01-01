@@ -1,0 +1,102 @@
+{% set config = k8s_aether_config %}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aether
+spec:
+  replicas: 1
+  # Aether keeps an SQLite database: never two pods on it at once
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: aether
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: aether
+      annotations:
+        # aether reads its configuration and its secrets at start: a change rolls the pod
+        checksum/config: >-
+          {{ (lookup('ansible.builtin.template', 'configmap.yaml.j2')
+              ~ lookup('ansible.builtin.template', 'secret.yaml.j2')) | hash('sha256') }}
+    spec:
+      automountServiceAccountToken: false
+      # aether reads AETHER_* variables as configuration: keep the variables of the Service aether
+      # (AETHER_PORT=tcp://..., AETHER_SERVICE_HOST, ...) out of the pod
+      enableServiceLinks: false
+      # The uid:gid that owns the host directories; no fsGroup, it would chown the music libraries
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ config.uid }}
+        runAsGroup: {{ config.gid }}
+{% if config.extra_groups %}
+        supplementalGroups: {{ config.extra_groups | map('int') | list | to_json }}
+{% endif %}
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: aether
+          image: ghcr.io/aether-music-player/aether-server:{{ config.version }}
+{% if config.umask %}
+          # The image's entrypoint, with the umask of the files aether writes into the scan folders
+          command:
+            - /bin/sh
+            - -c
+            - "umask {{ config.umask }} && exec /usr/bin/aether start --config /etc/aether/config.yaml"
+{% endif %}
+{% if k8s_config.timezone %}
+          env:
+            - name: TZ
+              value: "{{ k8s_config.timezone }}"
+{% endif %}
+          ports:
+            - name: http
+              containerPort: 8075
+          readinessProbe:
+            tcpSocket:
+              port: http
+          resources: {{ config.resources | to_json }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/aether
+            - name: config
+              mountPath: /etc/aether
+              readOnly: true
+            - name: secrets
+              mountPath: /etc/aether-secrets
+              readOnly: true
+            # ffmpeg, fpcalc and aether's own temporary files
+            - name: tmp
+              mountPath: /tmp
+{% for volume in config.volumes %}
+            # at its host path, read-only unless read_only: false
+            - name: {{ volume.name }}
+              mountPath: {{ volume.path }}
+              readOnly: {{ volume.read_only | default(true) | bool | to_json }}
+{% endfor %}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: data
+        - name: config
+          configMap:
+            name: aether
+        - name: secrets
+          secret:
+            secretName: aether
+        - name: tmp
+          emptyDir: {}
+{% for volume in config.volumes %}
+        - name: {{ volume.name }}
+          persistentVolumeClaim:
+            claimName: {{ volume.name }}
+            readOnly: {{ volume.read_only | default(true) | bool | to_json }}
+{% endfor %}

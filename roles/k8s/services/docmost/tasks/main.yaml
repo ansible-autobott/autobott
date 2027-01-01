@@ -1,0 +1,235 @@
+---
+# ============================================================================================================
+# Docmost Role
+# ============================================================================================================
+# Docmost in its own namespace (k8s_docmost.namespace), with its data in the shared PostgreSQL, its uploads in a host
+# directory and a Valkey (Redis) of its own. Root makes the namespace and claims it for this role (the namespace
+# helper, k8s_namespace), reserves the host directory as a PersistentVolume (the volumes helper, k8s_volumes), makes
+# docmost's login and database on the shared PostgreSQL with the Secret docmost-postgres (the PostgreSQL helper,
+# k8s_postgres), applies the NetworkPolicies, the Secret, the claim and the Services, then the routes (the route
+# helper, k8s_route), then the Deployments (Valkey, then docmost). state: absent deletes the namespace and the
+# database's objects (the data stays). See About.md.
+
+- name: Main docmost deployment
+  tags:
+    - k8s-docmost
+    - k8s_docmost
+  when: run_role_k8s_docmost | bool
+  block:
+    # no_log: from -v on, the result would print the secrets
+    - name: Set merged docmost configuration
+      ansible.builtin.set_fact:
+        k8s_docmost_config: "{{ k8s_docmost_defaults | combine(k8s_docmost, recursive=true) }}"
+      no_log: true
+
+    - name: Fail if the state is not valid
+      ansible.builtin.assert:
+        that:
+          - k8s_docmost_config.state in ['present', 'absent']
+        fail_msg: "k8s_docmost.state must be present or absent (got '{{ k8s_docmost_config.state }}')."
+        quiet: true
+
+    # Not checked on absent: removing docmost needs none of its settings
+    - name: Check the settings
+      when: k8s_docmost_config.state == 'present'
+      block:
+        # Docmost refuses to start with a shorter one: its pod would never get ready. The message never shows it.
+        - name: Fail if the app secret is not set
+          ansible.builtin.assert:
+            that:
+              - k8s_docmost_config.secrets.app_secret | default('', true) | string | length >= 32
+              - k8s_docmost_config.secrets.app_secret | string is not search('REPLACE_WITH_LONG_SECRET')
+            fail_msg: >-
+              Set docmost's app secret in the inventory secrets, 32 characters or more (openssl rand -hex 32):
+              k8s_docmost.secrets.app_secret
+            quiet: true
+
+        - name: Fail if the e-mail driver is not valid
+          ansible.builtin.assert:
+            that:
+              - k8s_docmost_config.email.driver in ['', 'smtp', 'postmark']
+              - k8s_docmost_config.email.driver == '' or k8s_docmost_config.email.from | length > 0
+            fail_msg: >-
+              k8s_docmost.email.driver must be smtp, postmark or "" (no e-mail), got
+              '{{ k8s_docmost_config.email.driver }}'; with a driver, k8s_docmost.email.from is required.
+            quiet: true
+
+        # The route helper checks the rest of each route. The hosts default to none: a route without one would be the
+        # cluster's catch-all, which is the front page's.
+        - name: Fail if a route is not a mapping or has no host
+          ansible.builtin.assert:
+            that:
+              - k8s_docmost_config.routes is sequence and k8s_docmost_config.routes is not string
+              - k8s_docmost_config.routes is not mapping
+              - k8s_docmost_config.routes | reject('mapping') | list | length == 0
+              - k8s_docmost_config.routes | rejectattr('hosts', 'defined') | list | length == 0
+              - k8s_docmost_config.routes | map(attribute='hosts') | reject | list | length == 0
+            fail_msg: >-
+              k8s_docmost.routes must be a list of routes, each with its hosts, e.g. routes: [{hosts:
+              [docs.example.com]}] ([]: no address), got {{ k8s_docmost_config.routes | to_json }}.
+            quiet: true
+
+        # Docmost builds its links and e-mails from it, and checks that it is a URL
+        - name: Fail if docmost has no URL
+          ansible.builtin.assert:
+            that:
+              - k8s_docmost_config.app_url is match('^https?://[^/\s]+')
+                or (not k8s_docmost_config.app_url and k8s_docmost_config.routes | length > 0)
+            fail_msg: >-
+              k8s_docmost.app_url must be an http:// or https:// URL, e.g. https://docs.example.com, or empty with a
+              route to take it from (got '{{ k8s_docmost_config.app_url }}', routes
+              {{ k8s_docmost_config.routes | to_json }}).
+            quiet: true
+
+    # ==========================================================================================================
+    # Deploy
+    # ==========================================================================================================
+    - name: Deploy docmost
+      when: k8s_docmost_config.state == 'present'
+      module_defaults:
+        group/kubernetes.core.k8s: "{{ k8s_admin_access }}"
+      block:
+        # The defaults of a route that the inventory may leave out: docmost has its own login, so no single sign-on.
+        # The URL: the one set, or the first host of the first route over HTTPS, with the cluster's HTTPS port.
+        - name: Set the routes and the URL
+          vars:
+            k8s_docmost_port: >-
+              {{ '' if k8s_config.ingress.https_port | int == 443 else ':' ~ k8s_config.ingress.https_port }}
+          ansible.builtin.set_fact:
+            k8s_docmost_routes: >-
+              {%- set ns = namespace(routes=[]) -%}
+              {%- for route in k8s_docmost_config.routes -%}
+              {%-   set ns.routes = ns.routes + [{'name': 'docmost', 'sso': false, 'tls': 'host'} | combine(route)] -%}
+              {%- endfor -%}
+              {{ ns.routes }}
+            k8s_docmost_app_url: >-
+              {{ k8s_docmost_config.app_url
+                 or 'https://' ~ (k8s_docmost_config.routes | first).hosts | first ~ k8s_docmost_port }}
+
+        - name: The app's namespace
+          ansible.builtin.import_role:
+            name: k8s_namespace
+          vars:
+            k8s_namespace_name: "{{ k8s_docmost_config.namespace }}"
+            k8s_namespace_owner: docmost
+            k8s_namespace_pod_security: "{{ k8s_docmost_config.pod_security }}"
+
+        - name: Reserve the host directory of the app as a PersistentVolume
+          ansible.builtin.import_role:
+            name: k8s_volumes
+          vars:
+            k8s_volumes_namespace: "{{ k8s_docmost_config.namespace }}"
+            k8s_volumes_list:
+              - name: storage
+                path: "{{ k8s_docmost_config.data_dir }}"
+                owner: "{{ k8s_docmost_config.uid }}"
+                group: "{{ k8s_docmost_config.gid }}"
+                mode: "0750"
+
+        # The login and the database docmost, and the Secret docmost-postgres that docmost reads
+        - name: Docmost's database on the shared PostgreSQL
+          ansible.builtin.import_role:
+            name: k8s_postgres
+          vars:
+            k8s_postgres_namespace: "{{ k8s_docmost_config.namespace }}"
+            k8s_postgres_names:
+              - docmost
+
+        # The PostgreSQL helper above writes it. Without it docmost's pod would never start. no_log: the Secret holds
+        # the database password. Not in check mode: the helper's dry run doesn't write it.
+        - name: Find the Secret with docmost's database login
+          kubernetes.core.k8s_info:
+            api_version: v1
+            kind: Secret
+            namespace: "{{ k8s_docmost_config.namespace }}"
+            name: docmost-postgres
+          register: k8s_docmost_database_secret
+          no_log: true
+
+        - name: Fail if docmost's database Secret is missing
+          when: not ansible_check_mode
+          ansible.builtin.assert:
+            that:
+              - k8s_docmost_database_secret.resources | length > 0
+            fail_msg: >-
+              The Secret docmost-postgres (docmost's database login) is missing in the namespace
+              {{ k8s_docmost_config.namespace }}, though the PostgreSQL helper (k8s_postgres) writes it just before:
+              look at that helper's tasks above and at the shared PostgreSQL (k8s.postgres).
+            quiet: true
+
+        # One template per resource kind, applied in the order of k8s_docmost_manifests: the NetworkPolicies first, so
+        # no pod ever starts unisolated; the Secret, the claim and the Services before the routes and the Deployments
+        # that use them. The Secret is applied with no_log. The manifests don't set the namespace: the task does. Same
+        # apply as roles/k8s/services/samplecontent.
+        - name: Apply the docmost manifests
+          kubernetes.core.k8s:
+            namespace: "{{ k8s_docmost_config.namespace }}"
+            definition: "{{ item }}"
+            apply: true
+            server_side_apply:
+              field_manager: autobott-k8s
+              force_conflicts: true
+            wait: true
+          loop: >-
+            {{ query('ansible.builtin.template', *k8s_docmost_manifests)
+               | map('ansible.builtin.from_yaml_all') | map('list') | flatten(levels=1) }}
+          loop_control:
+            label: "{{ item.kind }}/{{ item.metadata.name }}"
+          no_log: "{{ item.kind == 'Secret' }}"
+          vars:
+            k8s_docmost_manifests:
+              - netpol.yaml.j2
+              - secret.yaml.j2
+              - pvc.yaml.j2
+              - service.yaml.j2
+
+        - name: Docmost's routes
+          ansible.builtin.import_role:
+            name: k8s_route
+          vars:
+            k8s_route_namespace: "{{ k8s_docmost_config.namespace }}"
+            k8s_route_owner: docmost
+            k8s_route_list: "{{ k8s_docmost_routes }}"
+
+        # Valkey, then docmost (it migrates its database as it starts): wait: true waits for each pod
+        - name: Apply the docmost Deployments
+          kubernetes.core.k8s:
+            namespace: "{{ k8s_docmost_config.namespace }}"
+            definition: "{{ item }}"
+            apply: true
+            server_side_apply:
+              field_manager: autobott-k8s
+              force_conflicts: true
+            wait: true
+            # first image pulls are large, and docmost migrates its database on its first start
+            wait_timeout: 600
+          loop: >-
+            {{ query('ansible.builtin.template', 'deployment.yaml.j2')
+               | map('ansible.builtin.from_yaml_all') | map('list') | flatten(levels=1) }}
+          loop_control:
+            label: "{{ item.kind }}/{{ item.metadata.name }}"
+
+    # ==========================================================================================================
+    # Remove
+    # ==========================================================================================================
+    # The namespace first, with everything in it (docmost, Valkey, the Secrets, the routes) and its PersistentVolume:
+    # its owner check fails a namespace that another role owns before anything is deleted. Then the database's objects
+    # (the helper with no database: the login and the database stay in PostgreSQL with their data), which it selects by
+    # label only and accepts a namespace that is gone. The host directory stays.
+    - name: Remove docmost
+      when: k8s_docmost_config.state == 'absent'
+      block:
+        - name: Delete the app's namespace
+          ansible.builtin.import_role:
+            name: k8s_namespace
+          vars:
+            k8s_namespace_name: "{{ k8s_docmost_config.namespace }}"
+            k8s_namespace_owner: docmost
+            k8s_namespace_state: absent
+
+        - name: Delete docmost's database objects
+          ansible.builtin.import_role:
+            name: k8s_postgres
+          vars:
+            k8s_postgres_namespace: "{{ k8s_docmost_config.namespace }}"
+            k8s_postgres_names: []

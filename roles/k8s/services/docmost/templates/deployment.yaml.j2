@@ -1,0 +1,212 @@
+{% set config = k8s_docmost_config %}
+{#
+  Docmost's settings that are no secret: the variable -> its value. The secrets come from the Secret docmost, the
+  database login from the Secret docmost-postgres (below).
+#}
+{% set env = {'APP_URL': k8s_docmost_app_url,
+              'PORT': '3000',
+              'REDIS_URL': 'redis://redis:6379',
+              'STORAGE_DRIVER': 'local'} %}
+{% if config.email.driver %}
+{%   set env = env | combine({'MAIL_DRIVER': config.email.driver,
+                              'MAIL_FROM_ADDRESS': config.email.from,
+                              'MAIL_FROM_NAME': config.email.from_name}) %}
+{% endif %}
+{% if config.email.driver == 'smtp' %}
+{%   set env = env | combine({'SMTP_HOST': config.email.host,
+                              'SMTP_PORT': config.email.port | string,
+                              'SMTP_USERNAME': config.email.username,
+                              'SMTP_SECURE': config.email.smtp_secure | bool | to_json,
+                              'SMTP_IGNORETLS': config.email.smtp_ignoretls | bool | to_json}) %}
+{% endif %}
+{% if k8s_config.timezone %}
+{%   set env = env | combine({'TZ': k8s_config.timezone}) %}
+{% endif %}
+{% set env = config.env | combine(env) %}
+{% set secret_keys = ['APP_SECRET']
+                     + (['SMTP_PASSWORD'] if config.email.driver == 'smtp' else [])
+                     + (['POSTMARK_TOKEN'] if config.email.driver == 'postmark' else []) %}
+---
+# Valkey first: docmost connects to it as it starts. Cache and job queues only, kept in memory: a restart loses the
+# queued jobs, never a page.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: redis
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: redis
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # The image's valkey user
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: valkey
+          image: docker.io/valkey/valkey:{{ config.valkey_version }}
+          # No snapshots, no append-only file. No protected mode: no password, and only docmost reaches it (the
+          # NetworkPolicy allow-redis-clients).
+          command:
+            - valkey-server
+            - --save
+            - ""
+            - --appendonly
+            - "no"
+            - --protected-mode
+            - "no"
+          ports:
+            - name: redis
+              containerPort: 6379
+          readinessProbe:
+            exec:
+              command:
+                - valkey-cli
+                - ping
+          resources: {{ config.valkey_resources | to_json }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            # its working directory; nothing is saved there
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          emptyDir: {}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: docmost
+spec:
+  replicas: 1
+  # Docmost migrates its database as it starts: never two versions on it at once
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: docmost
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: docmost
+        # The shared PostgreSQL only lets in the pods that carry this label
+        autobott-k8s/postgres-client: "true"
+      annotations:
+        # Docmost reads its settings and secrets at start: a change rolls the pod. Not included: the Secret
+        # docmost-postgres, which the PostgreSQL helper makes, not a template.
+        checksum/config: >-
+          {{ (lookup('ansible.builtin.template', 'secret.yaml.j2') ~ (env | to_json)) | hash('sha256') }}
+    spec:
+      automountServiceAccountToken: false
+      # The variables of the Service redis (REDIS_PORT=tcp://...) would mix with docmost's own
+      enableServiceLinks: false
+      # The image's node user, owner of the uploads directory; no fsGroup, it would chown it at every start
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ config.uid }}
+        runAsGroup: {{ config.gid }}
+        seccompProfile:
+          type: RuntimeDefault
+      # Docmost writes its settings into the web client's index.html at every start (/app/apps/client/dist): a copy of
+      # the client in an emptyDir, mounted over it, keeps the root filesystem read-only. The image has no shell: node
+      # copies it.
+      initContainers:
+        - name: client
+          image: docker.io/docmost/docmost:{{ config.version }}
+          command:
+            - node
+            - -e
+            - "require('fs').cpSync('/app/apps/client/dist', '/client', {recursive: true})"
+          resources: {{ config.resources | to_json }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: client
+              mountPath: /client
+      containers:
+        - name: docmost
+          image: docker.io/docmost/docmost:{{ config.version }}
+          env:
+            # The database login, from the PostgreSQL helper's Secret. Its password is letters and digits: it needs no
+            # escaping in the URL below.
+{% for key in ['POSTGRES_HOST', 'POSTGRES_PORT', 'POSTGRES_DB', 'POSTGRES_USER', 'POSTGRES_PASSWORD'] %}
+            - name: {{ key }}
+              valueFrom:
+                secretKeyRef:
+                  name: docmost-postgres
+                  key: {{ key }}
+{% endfor %}
+            # Over TLS: the server refuses connections without it. Docmost's driver (postgres.js) takes require as TLS
+            # without checking the server's certificate (CloudNativePG's own CA).
+            - name: DATABASE_URL
+              value: >-
+                postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@$(POSTGRES_HOST):$(POSTGRES_PORT)/$(POSTGRES_DB)?sslmode=require
+{% for key in secret_keys %}
+            - name: {{ key }}
+              valueFrom:
+                secretKeyRef:
+                  name: docmost
+                  key: {{ key }}
+{% endfor %}
+{# a YAML true from env is "true", not Python's "True" #}
+{% for name, value in env | dictsort %}
+            - name: {{ name }}
+              value: {{ (value | to_json if value is boolean else value | string) | to_json }}
+{% endfor %}
+          ports:
+            - name: http
+              containerPort: 3000
+          # /api/health checks PostgreSQL and Valkey too
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            periodSeconds: 10
+            failureThreshold: 6
+          livenessProbe:
+            httpGet:
+              path: /api/health/live
+              port: http
+            initialDelaySeconds: 60
+            periodSeconds: 30
+          resources: {{ config.resources | to_json }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: storage
+              mountPath: /app/data/storage
+            - name: tmp
+              mountPath: /tmp
+            - name: client
+              mountPath: /app/apps/client/dist
+      volumes:
+        - name: storage
+          persistentVolumeClaim:
+            claimName: storage
+        - name: tmp
+          emptyDir: {}
+        - name: client
+          emptyDir: {}

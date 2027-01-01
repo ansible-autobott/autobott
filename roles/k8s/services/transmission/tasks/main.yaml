@@ -1,0 +1,240 @@
+---
+# ============================================================================================================
+# Transmission Role
+# ============================================================================================================
+# Transmission with the flood web UI and a cleanup CronJob, in its own namespace (k8s_transmission.namespace). Root
+# makes the namespace and claims it for this role (the namespace helper, k8s_namespace), reserves the host directories
+# as PersistentVolumes (the volumes helper, k8s_volumes), applies the NetworkPolicies, the Secrets, the ConfigMap, the
+# claims and the Services, then the routes (the route helper, k8s_route) and the Deployment and the CronJob: the
+# routes first with sso, the workload first without (see the comment below). state: absent deletes the namespace.
+# See About.md.
+
+- name: Main transmission deployment
+  tags:
+    - k8s-transmission
+    - k8s_transmission
+  when: run_role_k8s_transmission | bool
+  block:
+    # no_log: from -v on, the result would print the whole configuration, the RPC password included
+    - name: Set merged transmission configuration
+      ansible.builtin.set_fact:
+        k8s_transmission_config: "{{ k8s_transmission_defaults | combine(k8s_transmission, recursive=true) }}"
+      no_log: true
+
+    - name: Fail if the state is not valid
+      ansible.builtin.assert:
+        that:
+          - k8s_transmission_config.state in ['present', 'absent']
+        fail_msg: "k8s_transmission.state must be present or absent (got '{{ k8s_transmission_config.state }}')."
+        quiet: true
+
+    # Not checked on absent: removing transmission needs none of its settings
+    - name: Check the settings
+      when: k8s_transmission_config.state == 'present'
+      block:
+        # The bool filter reads any other value as false, with only a deprecation warning: a typo such as ture would
+        # deploy transmission without the single sign-on
+        - name: Fail if sso is not a boolean
+          ansible.builtin.assert:
+            that:
+              - k8s_transmission_config.sso is boolean
+            fail_msg: >-
+              k8s_transmission.sso must be true or false (without quotes), got '{{ k8s_transmission_config.sso }}'.
+            quiet: true
+
+        # Without quotes a umask is a YAML number: 0027 reads as 23, which would end up as 0023
+        - name: Fail if the umask is not an octal string
+          ansible.builtin.assert:
+            that:
+              - k8s_transmission_config.umask is string
+              - k8s_transmission_config.umask is match('^0?[0-7]{3}$')
+            fail_msg: >-
+              k8s_transmission.umask must be an octal number in quotes, e.g. "0002", got
+              {{ k8s_transmission_config.umask }}: without quotes YAML reads 0027 as the number 23.
+            quiet: true
+
+        # The RPC login is always on, also with sso: the download clients log in with it
+        - name: Fail if the RPC password is not set
+          ansible.builtin.assert:
+            that:
+              - k8s_transmission_config.rpc.password | length > 0
+            fail_msg: >-
+              Set the transmission RPC password in the inventory secrets (k8s_transmission.rpc.password).
+            quiet: true
+
+        # A typo such as ture would deploy transmission without the VPN. Without VPN_SERVICE_PROVIDER Gluetun would try
+        # its default provider. The peer port can't be published on the host's address: peers come in through the VPN.
+        - name: Fail if the VPN settings are not valid
+          ansible.builtin.assert:
+            that:
+              - k8s_transmission_config.vpn.enabled is boolean
+              - >-
+                not k8s_transmission_config.vpn.enabled
+                or (k8s_transmission_config.vpn.env is mapping
+                    and k8s_transmission_config.vpn.env.VPN_SERVICE_PROVIDER | default('') | length > 0
+                    and not k8s_transmission_config.expose_peer_port | bool)
+            fail_msg: >-
+              k8s_transmission.vpn.enabled must be true or false (without quotes). With it on, vpn.env must be a map
+              with at least VPN_SERVICE_PROVIDER (Gluetun's settings, in the inventory secrets), and expose_peer_port
+              must be false.
+            quiet: true
+
+        # The cleanup job only mounts the download directory. days must be a whole number of days: anything that reads
+        # as 0 would delete every completed torrent under the target.
+        - name: Fail if a cleanup target is not valid
+          ansible.builtin.assert:
+            that:
+              - item.name is defined and item.target is defined and item.days is defined
+              - item.name | string is match('^[-._a-zA-Z0-9]+$')
+              - item.days | string is match('^[0-9]+$') and item.days | int > 0
+              - >-
+                item.target == k8s_transmission_config.downloads.path
+                or item.target is match(k8s_transmission_config.downloads.path | regex_escape ~ '/')
+            fail_msg: >-
+              k8s_transmission.autoclean: every entry needs a name (letters, digits, '-', '_', '.'), days (a whole
+              number, at least 1) and a target under {{ k8s_transmission_config.downloads.path }} (downloads.path), got
+              {{ item }}.
+            quiet: true
+          loop: "{{ k8s_transmission_config.autoclean }}"
+          loop_control:
+            label: "{{ item.name | default('') }}"
+
+        # The route helper checks the rest of each route. The hosts default to none: a route without one would be the
+        # cluster's catch-all, which is the front page's.
+        - name: Fail if a route is not a mapping or has no host
+          ansible.builtin.assert:
+            that:
+              - k8s_transmission_config.routes is sequence and k8s_transmission_config.routes is not string
+              - k8s_transmission_config.routes is not mapping
+              - k8s_transmission_config.routes | reject('mapping') | list | length == 0
+              - k8s_transmission_config.routes | rejectattr('hosts', 'defined') | list | length == 0
+              - k8s_transmission_config.routes | map(attribute='hosts') | reject | list | length == 0
+            fail_msg: >-
+              k8s_transmission.routes must be a list of routes, each with its hosts, e.g. routes: [{hosts:
+              [transmission.example.com]}] ([]: no address), got {{ k8s_transmission_config.routes | to_json }}.
+            quiet: true
+
+    # ==========================================================================================================
+    # Deploy
+    # ==========================================================================================================
+    - name: Deploy transmission
+      when: k8s_transmission_config.state == 'present'
+      module_defaults:
+        group/kubernetes.core.k8s: "{{ k8s_admin_access }}"
+      block:
+        # The defaults of a route that the inventory may leave out. With sso its routes sit behind the single sign-on
+        # (the route helper refuses one that doesn't), and add the RPC login after it (upstream_basic_auth): the browser
+        # logs in once, at the sign-on, and never sends transmission's login, which the sign-on would check and refuse.
+        # no_log: the routes hold the RPC password.
+        - name: Set the routes with their defaults
+          ansible.builtin.set_fact:
+            k8s_transmission_routes: >-
+              {%- set ns = namespace(routes=[]) -%}
+              {%- for route in k8s_transmission_config.routes -%}
+              {%-   set defaults = {'name': 'transmission', 'sso': k8s_transmission_config.sso, 'tls': 'host',
+                                      'link_path': '/transmission/web/'} -%}
+              {%-   set route = defaults | combine(route) -%}
+              {%-   if route.sso | bool -%}
+              {%-     set route = {'upstream_basic_auth': {'user': k8s_transmission_config.rpc.username,
+                                                           'password': k8s_transmission_config.rpc.password}}
+                                  | combine(route) -%}
+              {%-   endif -%}
+              {%-   set ns.routes = ns.routes + [route] -%}
+              {%- endfor -%}
+              {{ ns.routes }}
+          no_log: true
+
+        - name: The app's namespace
+          ansible.builtin.import_role:
+            name: k8s_namespace
+          vars:
+            k8s_namespace_name: "{{ k8s_transmission_config.namespace }}"
+            k8s_namespace_owner: transmission
+            # The VPN sidecar needs NET_ADMIN and root: privileged, and only then. With the VPN off again, the level
+            # goes back to pod_security before the new pod, without the sidecar, replaces the old one.
+            k8s_namespace_pod_security: >-
+              {{ 'privileged' if k8s_transmission_config.vpn.enabled else k8s_transmission_config.pod_security }}
+            k8s_namespace_allow_privileged: "{{ k8s_transmission_config.vpn.enabled }}"
+
+        - name: Reserve the host directories of the app as PersistentVolumes
+          ansible.builtin.import_role:
+            name: k8s_volumes
+          vars:
+            k8s_volumes_namespace: "{{ k8s_transmission_config.namespace }}"
+            k8s_volumes_list:
+              - name: config
+                path: "{{ k8s_transmission_config.config_dir }}"
+                owner: "{{ k8s_transmission_config.uid }}"
+                group: "{{ k8s_transmission_config.gid }}"
+                mode: "0750"
+              - >-
+                {{ {'name': 'downloads', 'path': k8s_transmission_config.downloads.path}
+                   | combine({'owner': k8s_transmission_config.uid, 'group': k8s_transmission_config.gid,
+                              'mode': '2770', 'create': true}
+                             if k8s_transmission_config.downloads.create | default(false) | bool else {}) }}
+
+        # One template per resource kind, applied in the order of k8s_transmission_manifests. The NetworkPolicies go
+        # first, so no pod starts unisolated. The Secrets, the ConfigMap, the claims
+        # and the Services before the routes (the route helper reads the Services' sso label), the Deployment and the
+        # CronJob. The manifests don't set the namespace: the task does. Same apply as
+        # roles/k8s/services/samplecontent; the Secrets are applied with no_log.
+        - name: Apply the transmission manifests
+          kubernetes.core.k8s:
+            namespace: "{{ k8s_transmission_config.namespace }}"
+            definition: "{{ item }}"
+            apply: true
+            server_side_apply:
+              field_manager: autobott-k8s
+              force_conflicts: true
+            wait: true
+          loop: >-
+            {{ query('ansible.builtin.template', *k8s_transmission_manifests)
+               | map('ansible.builtin.from_yaml_all') | map('list') | flatten(levels=1) }}
+          loop_control:
+            label: "{{ item.kind }}/{{ item.metadata.name }}"
+          no_log: "{{ item.kind == 'Secret' }}"
+          vars:
+            k8s_transmission_manifests:
+              - netpol.yaml.j2
+              - secret.yaml.j2
+              - configmap.yaml.j2
+              - pvc.yaml.j2
+              - service.yaml.j2
+
+        # The RPC login is always on now. The order still covers a pod from an older run, which ran without it under
+        # sso, while that pod is replaced:
+        # - sso off: the workload first. The pod with the login replaces the old one while the routes of the last run
+        #   still sit behind the single sign-on; then the routes drop the sign-on.
+        # - sso on: the routes first. The helper deletes any Ingress that reaches transmission without the single
+        #   sign-on and refuses a route without sso; then the pod starts.
+        - name: Transmission's workload, before its routes
+          when: not k8s_transmission_config.sso
+          ansible.builtin.import_tasks: workload.yaml
+
+        - name: Transmission's routes
+          ansible.builtin.import_role:
+            name: k8s_route
+          vars:
+            k8s_route_namespace: "{{ k8s_transmission_config.namespace }}"
+            k8s_route_owner: transmission
+            k8s_route_list: "{{ k8s_transmission_routes }}"
+
+        - name: Transmission's workload, after its routes
+          when: k8s_transmission_config.sso
+          ansible.builtin.import_tasks: workload.yaml
+
+    # ==========================================================================================================
+    # Remove
+    # ==========================================================================================================
+    # The namespace with everything in it (transmission, its Secrets, its routes) and its PersistentVolumes; the host
+    # directories stay
+    - name: Remove transmission
+      when: k8s_transmission_config.state == 'absent'
+      block:
+        - name: Delete the app's namespace
+          ansible.builtin.import_role:
+            name: k8s_namespace
+          vars:
+            k8s_namespace_name: "{{ k8s_transmission_config.namespace }}"
+            k8s_namespace_owner: transmission
+            k8s_namespace_state: absent

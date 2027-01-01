@@ -1,0 +1,16 @@
+{# Each claim binds the PersistentVolume root reserved for it: <namespace>-<claim> (the volumes helper, k8s_volumes) #}
+{% for claim in ['config', 'downloads'] %}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ claim }}
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: ""
+  volumeName: {{ k8s_transmission_config.namespace }}-{{ claim }}
+  resources:
+    requests:
+      storage: 1Gi
+{% endfor %}

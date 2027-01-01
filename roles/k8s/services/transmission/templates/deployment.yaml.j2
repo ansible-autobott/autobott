@@ -1,0 +1,186 @@
+{% set config = k8s_transmission_config %}
+{% set flood_dir = '/config/web/flood-' ~ config.web_ui.version %}
+{#
+  settings.json keys, as TRANSMISSION__<KEY> variables for the image's template. It reads booleans with Jinja's
+  bool: any non-empty string is true, so false is the empty string. The RPC always asks for its login, also with
+  sso: the download clients (the *arrs) log in with it.
+#}
+{% set ns = namespace(env={
+     'RPC_AUTHENTICATION_REQUIRED': 'true',
+     'RPC_USERNAME': config.rpc.username,
+     'DOWNLOAD_DIR': config.downloads.path,
+     'INCOMPLETE_DIR': config.downloads.path ~ '/incomplete',
+     'INCOMPLETE_DIR_ENABLED': '',
+     'UMASK': config.umask | int(base=8) | string,
+     'PEER_PORT': config.peer_port | string}) %}
+{% for key, value in config.settings.items() %}
+{%   set ns.env = ns.env | combine({key | upper | replace('-', '_'):
+       'true' if value is sameas true else '' if value is sameas false else value | string}) %}
+{% endfor %}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: transmission
+spec:
+  replicas: 1
+  # One daemon on the resume files at a time
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: transmission
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: transmission
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # The uid:gid that owns the host directories; no fsGroup, it would chown the downloads
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ config.uid }}
+        runAsGroup: {{ config.gid }}
+        seccompProfile:
+          type: RuntimeDefault
+{% if config.vpn.enabled %}
+      # Names resolve at Gluetun's DNS server, through the tunnel: the cluster DNS sits behind the kill switch, and
+      # would leak the queries outside the VPN
+      dnsPolicy: None
+      dnsConfig:
+        nameservers:
+          - 127.0.0.1
+{% endif %}
+{% if config.vpn.enabled or config.web_ui.flood %}
+      initContainers:
+{% endif %}
+{% if config.vpn.enabled %}
+        # Gluetun, a native sidecar: it starts first and runs as long as the pod. Its startup probe holds the next
+        # containers (the web UI download, then transmission) until the tunnel is up. Its firewall (the kill switch)
+        # lets the pod's traffic out only through the tunnel, and in only on FIREWALL_INPUT_PORTS (the Secret). Root
+        # with NET_ADMIN: the reason the namespace is privileged. It creates /dev/net/tun itself when it needs one
+        # (OpenVPN; WireGuard uses the kernel's module), so no device from the host. A writable root filesystem: it
+        # writes its own state and DNS settings there.
+        - name: vpn
+          image: qmcgaw/gluetun:{{ config.vpn.version }}
+          restartPolicy: Always
+          envFrom:
+            - secretRef:
+                name: transmission-vpn
+{% if k8s_config.timezone %}
+          env:
+            - name: TZ
+              value: "{{ k8s_config.timezone }}"
+{% endif %}
+          startupProbe:
+            exec:
+              command:
+                - /gluetun-entrypoint
+                - healthcheck
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 60
+          resources: {{ config.vpn.resources | to_json }}
+          securityContext:
+            runAsNonRoot: false
+            runAsUser: 0
+            runAsGroup: 0
+            allowPrivilegeEscalation: false
+            capabilities:
+              add:
+                - NET_ADMIN
+{% endif %}
+{% if config.web_ui.flood %}
+        # flood-for-transmission, downloaded once per version into the config dir and checked against its sha256.
+        # Older versions are deleted.
+        - name: web-ui
+          image: ghcr.io/home-operations/transmission:{{ config.version }}
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -eu
+              dir={{ flood_dir }}
+              if [ ! -f "$dir/flood-for-transmission/index.html" ]; then
+                curl -fsSL -o /tmp/flood.tar.gz https://github.com/johman10/flood-for-transmission/releases/download/{{ config.web_ui.version }}/flood-for-transmission.tar.gz
+                echo "{{ config.web_ui.sha256 }}  /tmp/flood.tar.gz" | sha256sum -c -
+                rm -rf "$dir"
+                mkdir -p "$dir"
+                tar -xzf /tmp/flood.tar.gz -C "$dir"
+                rm /tmp/flood.tar.gz
+              fi
+              for entry in /config/web/*; do
+                [ "$entry" = "$dir" ] || rm -rf "$entry"
+              done
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: config
+              mountPath: /config
+            - name: tmp
+              mountPath: /tmp
+{% endif %}
+      containers:
+        - name: transmission
+          image: ghcr.io/home-operations/transmission:{{ config.version }}
+          # No command: the image's entrypoint renders /config/settings.json from the TRANSMISSION__* variables at
+          # every start. Transmission's own umask setting covers the downloads.
+          env:
+{% for key, value in ns.env.items() %}
+            - name: TRANSMISSION__{{ key }}
+              value: {{ value | to_json }}
+{% endfor %}
+            - name: TRANSMISSION__RPC_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: transmission
+                  key: rpc-password
+{% if config.web_ui.flood %}
+            - name: TRANSMISSION_WEB_HOME
+              value: {{ flood_dir }}/flood-for-transmission
+{% endif %}
+{% if k8s_config.timezone %}
+            - name: TZ
+              value: "{{ k8s_config.timezone }}"
+{% endif %}
+          ports:
+            - name: http
+              containerPort: 9091
+            - name: peer-tcp
+              containerPort: {{ config.peer_port }}
+              protocol: TCP
+            - name: peer-udp
+              containerPort: {{ config.peer_port }}
+              protocol: UDP
+          readinessProbe:
+            tcpSocket:
+              port: http
+          resources: {{ config.resources | to_json }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: config
+              mountPath: /config
+            # at its host path: the paths in the resume files and in the *arrs keep working
+            - name: downloads
+              mountPath: {{ config.downloads.path }}
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          persistentVolumeClaim:
+            claimName: config
+        - name: downloads
+          persistentVolumeClaim:
+            claimName: downloads
+        - name: tmp
+          emptyDir: {}

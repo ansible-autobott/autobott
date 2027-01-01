@@ -1,0 +1,81 @@
+{% set config = k8s_transmission_config %}
+{#
+  All four always rendered (resources dropped from a template are not pruned). A policy without ingress rules lets
+  nothing in. Not ingress: [], which the API server drops: server-side apply would change it again on every run.
+#}
+---
+# The ingress controller may reach the web UI
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ingress-controller
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ k8s_config.ingress.namespace }}
+          podSelector:
+            matchLabels: {{ k8s_config.ingress.pod_labels | to_json }}
+      ports:
+        - port: 9091
+---
+# The cleanup job reaches the RPC port
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-same-namespace
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector: {}
+---
+# Download clients: the pods labelled autobott-k8s/transmission-client, in any namespace, reach the RPC port. They
+# log in with the RPC login. The role names no client: a client role labels its own pods.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-rpc-clients
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: transmission
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              autobott-k8s/transmission-client: "true"
+      ports:
+        - port: 9091
+---
+# Peers from anywhere reach the peer port, when it is exposed
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-peers
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: transmission
+  policyTypes:
+    - Ingress
+{% if config.expose_peer_port | bool %}
+  ingress:
+    - from:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+      ports:
+        - port: {{ config.peer_port }}
+          protocol: TCP
+        - port: {{ config.peer_port }}
+          protocol: UDP
+{% endif %}

@@ -1,0 +1,132 @@
+{% for app in k8s_servarr_present %}
+{% set settings = k8s_servarr_config.apps[app] %}
+{% set shared = k8s_servarr_config.volumes | selectattr('name', 'in', settings.volumes) | list %}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ app }}
+spec:
+  replicas: 1
+  # The app keeps SQLite databases: never two pods on its config at once
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ app }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ app }}
+        # transmission's download clients: its NetworkPolicy lets these pods reach its RPC port
+        autobott-k8s/transmission-client: "true"
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # The uid:gid that owns the host directories; no fsGroup, it would chown the shared volumes
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ settings.uid | default(k8s_servarr_config.uid) }}
+        runAsGroup: {{ settings.gid | default(k8s_servarr_config.gid) }}
+        seccompProfile:
+          type: RuntimeDefault
+{% if app == 'whisparr' %}
+      initContainers:
+        # whisparr 2.0 reads no WHISPARR__* variable: what the env below sets for the other apps goes into its
+        # config.xml before every pod start. An element is replaced when present and added before </Config> when
+        # missing; a missing config.xml (fresh install) starts as <Config></Config>, and whisparr adds the rest.
+        - name: config-xml
+          image: ghcr.io/home-operations/{{ app }}:{{ settings.version }}
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -eu
+              umask {{ settings.umask | default(k8s_servarr_config.umask) }}
+              f=/config/config.xml
+              [ -f "$f" ] || printf '<Config>\n</Config>\n' > "$f"
+              set_element() {
+                if grep -q "<$1>" "$f"; then
+                  sed -i "s|<$1>[^<]*</$1>|<$1>$2</$1>|" "$f"
+                else
+                  sed -i "s|</Config>|  <$1>$2</$1>\n</Config>|" "$f"
+                fi
+              }
+              set_element AuthenticationMethod External
+              set_element AuthenticationRequired Enabled
+              set_element BindAddress '*'
+              set_element Port {{ settings.port }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: {{ app }}-config
+              mountPath: /config
+            - name: tmp
+              mountPath: /tmp
+{% endif %}
+      containers:
+        - name: {{ app }}
+          image: ghcr.io/home-operations/{{ app }}:{{ settings.version }}
+          # The image's entrypoint, with the umask of the files the app writes (group-writable for the media group)
+          command:
+            - /bin/sh
+            - -c
+            - "umask {{ settings.umask | default(k8s_servarr_config.umask) }} && exec /usr/bin/catatonit -- /entrypoint.sh"
+          env:
+            # Behind the cluster's single sign-on (the route helper routes it only so): the app's own login is off
+            - name: {{ app | upper }}__AUTH__METHOD
+              value: External
+            - name: {{ app | upper }}__AUTH__REQUIRED
+              value: Enabled
+            # The environment wins over config.xml: one from a bare-OS install binds to 127.0.0.1 (autobott's
+            # bind_ip), and may have another port
+            - name: {{ app | upper }}__SERVER__BINDADDRESS
+              value: "*"
+            - name: {{ app | upper }}__SERVER__PORT
+              value: "{{ settings.port }}"
+{% if k8s_config.timezone %}
+            - name: TZ
+              value: "{{ k8s_config.timezone }}"
+{% endif %}
+          ports:
+            - name: http
+              containerPort: {{ settings.port }}
+          readinessProbe:
+            httpGet:
+              path: /ping
+              port: http
+          resources: {{ settings.resources | to_json }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: {{ app }}-config
+              mountPath: /config
+            - name: tmp
+              mountPath: /tmp
+{% for volume in shared %}
+            # at its host path: paths stored in the app's database keep working
+            - name: {{ volume.name }}
+              mountPath: {{ volume.path }}
+              readOnly: {{ volume.read_only | default(false) | bool | to_json }}
+{% endfor %}
+      volumes:
+        - name: {{ app }}-config
+          persistentVolumeClaim:
+            claimName: {{ app }}-config
+        - name: tmp
+          emptyDir: {}
+{% for volume in shared %}
+        - name: {{ volume.name }}
+          persistentVolumeClaim:
+            claimName: {{ volume.name }}
+            readOnly: {{ volume.read_only | default(false) | bool | to_json }}
+{% endfor %}
+{% endfor %}

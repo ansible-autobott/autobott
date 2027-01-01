@@ -1,0 +1,19 @@
+---
+# The game port, published by the cluster on server.port of the node (k3s: ServiceLB; the port must be in autobott's
+# k3s.servicelb_ports), or on a load balancer's address elsewhere. Not ClusterIP: players speak raw TCP, which the HTTP
+# ingress can't carry. Local: the server sees the player's own address (its logs and bans), and the node keeps the
+# traffic to its own pod.
+apiVersion: v1
+kind: Service
+metadata:
+  name: minecraft
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  selector:
+    app.kubernetes.io/name: minecraft
+  ports:
+    - name: minecraft
+      port: {{ k8s_minecraft_config.server.port }}
+      targetPort: minecraft
+      protocol: TCP

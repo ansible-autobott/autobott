@@ -1,0 +1,16 @@
+---
+# Anyone reaches the game port, from any address: players come through the node's port (ServiceLB) or a load
+# balancer, and their source is whatever that forwarding leaves. No rule names a source, so none is needed. Nothing
+# else reaches the pod. Egress stays open: the image downloads the server, the plugins and the players' profiles.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-players
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - port: 25565
+          protocol: TCP

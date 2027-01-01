@@ -1,0 +1,75 @@
+{% set config = k8s_aether_config %}
+{% set auth = config.auth %}
+# =============================================================================
+# Aether music server configuration
+# =============================================================================
+# Managed by autobott-k8s (roles/k8s/services/aether), mounted at /etc/aether/config.yaml from the ConfigMap aether:
+# edits in the pod are impossible (read-only), and the next run replaces the ConfigMap.
+
+Server:
+  Port: 8075
+  # Every interface: the Service and the ingress controller reach the pod on its own address. The NetworkPolicy lets
+  # only the ingress controller in.
+  BindIp: "0.0.0.0"
+
+# Health and metrics: off
+Observability:
+  Enabled: false
+  Port: 9009
+  BindIp: "127.0.0.1"
+
+# The database (SQLite), artwork cache and task logs: the host directory data_dir
+DataDir: "/var/lib/aether"
+
+{% if config.scan_folders %}
+# The directories aether scans for music, at their host paths (the volumes are mounted there)
+ScanFolders:
+{% for folder in config.scan_folders %}
+  - Name: {{ folder.name | string | to_json }}
+    Path: {{ folder.path | string | to_json }}
+{% if folder.exclude_patterns | default([]) | length > 0 %}
+    ExcludePatterns: {{ folder.exclude_patterns | map('string') | list | to_json }}
+{% endif %}
+{% if folder.follow_symlinks is defined %}
+    FollowSymlinks: {{ folder.follow_symlinks | bool | to_json }}
+{% endif %}
+{% endfor %}
+{% else %}
+# No scan folder: nothing is scanned, nothing plays
+ScanFolders: []
+{% endif %}
+
+Auth:
+  Method: "{{ auth.method }}"
+{% if auth.method == 'native' %}
+  # Seeds the first admin, only while the user store is empty. The password comes from the Secret aether, mounted at
+  # /etc/aether-secrets, with aether's "@file" syntax.
+  AdminBootstrap:
+    User: {{ auth.admin_bootstrap.user | string | to_json }}
+    Pw: "@/etc/aether-secrets/admin.password"
+{% else %}
+  # The identity comes from the single sign-on's headers; users are created on first sight
+  ProxyHeader:
+    UserHeader: {{ auth.proxy_header.user_header | string | to_json }}
+    GroupsHeader: {{ auth.proxy_header.groups_header | string | to_json }}
+    AdminGroup: {{ auth.proxy_header.admin_group | string | to_json }}
+    # Empty: any peer that reaches aether, which the NetworkPolicy limits to the ingress controller
+    TrustedProxies: {{ auth.proxy_header.trusted_proxies | map('string') | list | to_json }}
+{% endif %}
+
+Env:
+  LogLevel: {{ config.log_level | string | to_json }}
+  Production: true
+
+TaskRunner:
+  Parallelism: {{ config.taskrunner.parallelism | int }}
+  QueueSize: {{ config.taskrunner.queue_size | int }}
+  HistorySize: {{ config.taskrunner.history_size | int }}
+  TagReadWorkers: {{ config.taskrunner.tag_read_workers | int }}
+  # <DataDir>/task-logs
+  LogDir: ""
+
+# Each key that is set comes from the Secret aether, with aether's "@file" syntax. Empty: no artist images from it.
+ArtistImages:
+  FanartApiKey: "{{ '@/etc/aether-secrets/fanart.api.key' if config.artist_images.fanart_api_key else '' }}"
+  TheAudioDBApiKey: "{{ '@/etc/aether-secrets/theaudiodb.api.key' if config.artist_images.theaudiodb_api_key else '' }}"

@@ -1,0 +1,58 @@
+---
+# ============================================================================================================
+# Sample Content Role Defaults
+# ============================================================================================================
+# The cluster's front page: nginx serving a static page from a ConfigMap, behind a ClusterIP Service, in its own
+# namespace, with its own route (by default the cluster's catch-all). It shows the stack working and, with
+# show_services, links to the apps: the routes of the cluster that ask for a link. Without a login of its own, and not
+# behind the single sign-on unless its route says so. Also the starting point for new app roles. See About.md.
+#
+# Every variable starts with k8s_: this repo reads the same inventory as autobott, whose roles use
+# run_role_<name> and <name> for their bare-OS installs on the same hosts.
+
+# Role execution control
+run_role_k8s_samplecontent: false
+
+# User configuration override (will be merged with k8s_samplecontent_defaults)
+k8s_samplecontent: {}
+
+# Default configuration structure
+k8s_samplecontent_defaults:
+  # The namespace the page deploys into: the role makes it and claims it (the namespace helper, k8s_namespace)
+  namespace: samplecontent
+
+  # present, or absent to delete the namespace with everything in it and its route
+  state: present
+
+  # Pod Security level enforced on the namespace: restricted, or baseline
+  pod_security: restricted
+
+  # nginx-unprivileged image tag
+  nginx_version: 1.30.5-alpine
+
+  # List the apps on the page: the routes of the cluster with link: true (their Ingresses carry the label
+  # autobott-k8s/link). See About.md ("Services").
+  show_services: true
+
+  # Port of those links, which all use HTTPS (the apps behind the single sign-on only work over HTTPS): the port
+  # browsers reach the cluster's ingress on. Default: the cluster setting k8s.ingress.https_port (443 unless set).
+  https_port: "{{ k8s_config.ingress.https_port }}"
+
+  # The page's addresses (the route helper, k8s_route): one Ingress per route. Each route takes the fields
+  #   name               default samplecontent: the Ingress's name, and the Service its paths go to
+  #   hosts              default []: the catch-all, which answers every request no other route matches (at most one
+  #                      in the cluster, without TLS). E.g. [example.com]: the bare domain of the apps
+  #   paths              default [{path: /}], each {path, service, port}
+  #   sso                default false; true: behind the cluster's single sign-on
+  #   sso_except_paths   path prefixes that skip the single sign-on (only with sso), default []
+  #   https_only         default false; true: only over HTTPS
+  #   tls                default host with hosts (a certificate from the cluster's issuer), "off" without (the
+  #                      catch-all); "off" (in quotes): the ingress controller's default certificate
+  #   link               default false: the page doesn't list itself
+  #   title, link_path   the name and path of its link, with link: true
+  # sso, https_only and link are true or false without quotes. A list: the inventory writes the whole route, e.g.
+  # routes: [{hosts: [example.com]}]. []: no address.
+  routes:
+    - name: samplecontent
+      hosts: []
+      link: false

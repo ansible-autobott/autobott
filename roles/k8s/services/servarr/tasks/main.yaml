@@ -1,0 +1,293 @@
+---
+# ============================================================================================================
+# Servarr Role
+# ============================================================================================================
+# sonarr, radarr, lidarr, whisparr and prowlarr in one namespace of their own (k8s_servarr.namespace), each deployed
+# or removed by its own state. Root makes the namespace and claims it for this role (the namespace helper,
+# k8s_namespace), reserves the host directories as PersistentVolumes (the volumes helper, k8s_volumes), deletes the
+# apps set to absent, applies the NetworkPolicies, the claims and the Services, then one route per present app behind
+# the cluster's single sign-on (the route helper, k8s_route), then the Deployments. state: absent deletes the namespace
+# with every app. See About.md.
+
+- name: Main servarr deployment
+  tags:
+    - k8s-servarr
+    - k8s_servarr
+  when: run_role_k8s_servarr | bool
+  block:
+    # no_log: from -v on, the result would print the whole configuration, transmission's RPC password included
+    - name: Set merged servarr configuration
+      ansible.builtin.set_fact:
+        k8s_servarr_config: "{{ k8s_servarr_defaults | combine(k8s_servarr, recursive=true) }}"
+      no_log: true
+
+    - name: Fail if the state is not valid
+      ansible.builtin.assert:
+        that:
+          - k8s_servarr_config.state in ['present', 'absent']
+        fail_msg: "k8s_servarr.state must be present or absent (got '{{ k8s_servarr_config.state }}')."
+        quiet: true
+
+    # Not checked on absent: removing the apps needs none of their settings
+    - name: Check the settings
+      when: k8s_servarr_config.state == 'present'
+      block:
+        # Without quotes a umask is a YAML number: 0027 reads as 23, which sh applies as 0023
+        - name: Fail if a umask is not an octal string
+          ansible.builtin.assert:
+            that:
+              - item.value is string
+              - item.value is match('^0?[0-7]{3}$')
+            fail_msg: >-
+              {{ item.key }} must be an octal number in quotes, e.g. "0002", got {{ item.value }}: without quotes YAML
+              reads 0027 as the number 23.
+            quiet: true
+          loop: >-
+            {%- set ns = namespace(umasks=[{'key': 'k8s_servarr.umask', 'value': k8s_servarr_config.umask}]) -%}
+            {%- for app, settings in k8s_servarr_config.apps.items() if settings.umask is defined -%}
+            {%- set ns.umasks = ns.umasks + [{'key': 'k8s_servarr.apps.' ~ app ~ '.umask', 'value': settings.umask}] -%}
+            {%- endfor -%}
+            {{ ns.umasks }}
+          loop_control:
+            label: "{{ item.key }}"
+
+        - name: Fail if the state of an app is not present or absent
+          ansible.builtin.assert:
+            that:
+              - item.value.state in ['present', 'absent']
+            fail_msg: "k8s_servarr.apps.{{ item.key }}.state must be present or absent, got '{{ item.value.state }}'."
+            quiet: true
+          loop: "{{ k8s_servarr_config.apps | dict2items }}"
+          loop_control:
+            label: "{{ item.key }}"
+
+        - name: Fail if an app mounts a volume that is not declared
+          ansible.builtin.assert:
+            that:
+              - k8s_servarr_undeclared | length == 0
+            fail_msg: >-
+              k8s_servarr.apps.{{ item.key }}.volumes lists {{ k8s_servarr_undeclared | join(', ') }}: declare it in
+              k8s_servarr.volumes.
+            quiet: true
+          loop: "{{ k8s_servarr_config.apps | dict2items }}"
+          loop_control:
+            label: "{{ item.key }}"
+          vars:
+            k8s_servarr_undeclared: >-
+              {{ item.value.volumes | difference(k8s_servarr_config.volumes | map(attribute='name') | list) }}
+
+        # The pods name their volumes after the claims, next to the emptyDir tmp
+        - name: Fail if a shared volume takes a reserved name
+          ansible.builtin.assert:
+            that:
+              - item.name not in k8s_servarr_reserved
+            fail_msg: >-
+              k8s_servarr.volumes: the name '{{ item.name }}' is reserved ({{ k8s_servarr_reserved | join(', ') }}: the
+              apps' config volumes and tmp), pick another one.
+            quiet: true
+          loop: "{{ k8s_servarr_config.volumes }}"
+          loop_control:
+            label: "{{ item.name }}"
+          vars:
+            k8s_servarr_reserved: >-
+              {{ k8s_servarr_config.apps.keys() | map('regex_replace', '$', '-config') | list + ['tmp'] }}
+
+        - name: Sort the apps by state
+          ansible.builtin.set_fact:
+            k8s_servarr_present: >-
+              {{ k8s_servarr_config.apps | dict2items | selectattr('value.state', 'equalto', 'present')
+                 | map(attribute='key') | list }}
+            k8s_servarr_absent: >-
+              {{ k8s_servarr_config.apps | dict2items | selectattr('value.state', 'equalto', 'absent')
+                 | map(attribute='key') | list }}
+
+        # The route helper checks the rest of each route. The hosts default to none: a route without one would be the
+        # cluster's catch-all, which is the front page's.
+        - name: Fail if a present app's route has no host
+          ansible.builtin.assert:
+            that:
+              - k8s_servarr_route is mapping
+              - k8s_servarr_route.hosts | default([]) | length > 0
+            fail_msg: >-
+              k8s_servarr.apps.{{ item }}.route needs its hosts, e.g. route: {hosts: [{{ item }}.example.com]}, got
+              {{ k8s_servarr_route | to_json }}.
+            quiet: true
+          loop: "{{ k8s_servarr_present }}"
+          vars:
+            k8s_servarr_route: "{{ k8s_servarr_config.apps[item].route | default({}) }}"
+
+        - name: Fail if transmission's RPC password is not set
+          when: k8s_servarr_config.post_setup.transmission.enabled | bool
+          ansible.builtin.assert:
+            that:
+              - k8s_servarr_config.post_setup.transmission.password | length > 0
+            fail_msg: >-
+              Set transmission's RPC password in k8s_servarr.post_setup.transmission.password (in the inventory secrets,
+              the same as k8s_transmission.rpc.password), or turn the step off (post_setup.transmission.enabled: false).
+            quiet: true
+
+        - name: Fail if the wildcard domain is not a string
+          ansible.builtin.assert:
+            that:
+              - k8s_servarr_config.tls_wildcard is string
+            fail_msg: >-
+              k8s_servarr.tls_wildcard must be a domain, e.g. example.com, or "" (got
+              {{ k8s_servarr_config.tls_wildcard | to_json }}).
+            quiet: true
+
+    # ==========================================================================================================
+    # Deploy
+    # ==========================================================================================================
+    - name: Deploy servarr
+      when: k8s_servarr_config.state == 'present'
+      module_defaults:
+        group/kubernetes.core.k8s: "{{ k8s_admin_access }}"
+      block:
+        # Shared volumes as they are, or as directories root creates (create: true); a config directory per present app
+        - name: List the host directories of the namespace
+          ansible.builtin.set_fact:
+            k8s_servarr_volumes: >-
+              {%- set ns = namespace(volumes=[]) -%}
+              {%- for volume in k8s_servarr_config.volumes -%}
+              {%- set ns.volumes = ns.volumes + [{'name': volume.name, 'path': volume.path}
+                    | combine({'owner': k8s_servarr_config.uid, 'group': k8s_servarr_config.gid, 'mode': '2770',
+                               'create': true}
+                              if volume.create | default(false) | bool else {})] -%}
+              {%- endfor -%}
+              {%- for app in k8s_servarr_present -%}
+              {%- set settings = k8s_servarr_config.apps[app] -%}
+              {%- set ns.volumes = ns.volumes + [{'name': app ~ '-config',
+                    'path': settings.config_dir or k8s_servarr_config.data_dir ~ '/' ~ app,
+                    'owner': settings.uid | default(k8s_servarr_config.uid),
+                    'group': settings.gid | default(k8s_servarr_config.gid), 'mode': '0750'}] -%}
+              {%- endfor -%}
+              {{ ns.volumes }}
+
+        # One route per present app, named after it, to its Service. The apps have no login of their own: sso by
+        # default (the route helper refuses a route to them without it). With the wildcard domain set, its certificate
+        # by default; else one per route.
+        - name: Set the apps' routes
+          ansible.builtin.set_fact:
+            k8s_servarr_routes: >-
+              {%- set ns = namespace(routes=[]) -%}
+              {%- for app in k8s_servarr_present -%}
+              {%-   set defaults = {'sso': true, 'tls': 'wildcard' if k8s_servarr_config.tls_wildcard else 'host'} -%}
+              {%-   set route = defaults | combine(k8s_servarr_config.apps[app].route, {'name': app}) -%}
+              {%-   set ns.routes = ns.routes + [route] -%}
+              {%- endfor -%}
+              {{ ns.routes }}
+
+        # The namespace is the role's, for all its apps: one owner, servarr
+        - name: The apps' namespace
+          ansible.builtin.import_role:
+            name: k8s_namespace
+          vars:
+            k8s_namespace_name: "{{ k8s_servarr_config.namespace }}"
+            k8s_namespace_owner: servarr
+            k8s_namespace_pod_security: "{{ k8s_servarr_config.pod_security }}"
+
+        # Only the present apps' config directories: the PVs of the absent ones go
+        - name: Reserve the host directories of the apps as PersistentVolumes
+          ansible.builtin.import_role:
+            name: k8s_volumes
+          vars:
+            k8s_volumes_namespace: "{{ k8s_servarr_config.namespace }}"
+            k8s_volumes_list: "{{ k8s_servarr_volumes }}"
+
+        # The Deployment goes first: its claim is only deleted once the pod no longer uses it. Root has already
+        # dropped the claim's PV, which goes with the claim; the config directory stays on the host. The app's route
+        # goes with the route helper below.
+        - name: Delete the apps set to absent
+          kubernetes.core.k8s:
+            namespace: "{{ k8s_servarr_config.namespace }}"
+            api_version: "{{ item.1.api_version }}"
+            kind: "{{ item.1.kind }}"
+            name: "{{ item.0 }}{{ item.1.suffix }}"
+            state: absent
+            wait: true
+          loop: "{{ k8s_servarr_absent | product(k8s_servarr_app_resources) | list }}"
+          loop_control:
+            label: "{{ item.1.kind }}/{{ item.0 }}{{ item.1.suffix }}"
+          vars:
+            k8s_servarr_app_resources:
+              - {api_version: apps/v1, kind: Deployment, suffix: ""}
+              - {api_version: v1, kind: Service, suffix: ""}
+              - {api_version: v1, kind: PersistentVolumeClaim, suffix: "-config"}
+
+        # One template per resource kind, applied in the order of k8s_servarr_manifests. The apps have no login of
+        # their own: the NetworkPolicies go first, so no pod starts unisolated. The claims and the Services before the
+        # routes (the route helper reads the Services' sso label) and the Deployments. The manifests don't set the
+        # namespace: the task does. Same apply as roles/k8s/services/samplecontent.
+        - name: Apply the servarr manifests
+          kubernetes.core.k8s:
+            namespace: "{{ k8s_servarr_config.namespace }}"
+            definition: "{{ item }}"
+            apply: true
+            server_side_apply:
+              field_manager: autobott-k8s
+              force_conflicts: true
+            wait: true
+          loop: >-
+            {{ query('ansible.builtin.template', *k8s_servarr_manifests)
+               | map('ansible.builtin.from_yaml_all') | map('list') | flatten(levels=1) }}
+          loop_control:
+            label: "{{ item.kind }}/{{ item.metadata.name }}"
+          vars:
+            k8s_servarr_manifests:
+              - netpol.yaml.j2
+              - pvc.yaml.j2
+              - service.yaml.j2
+
+        # Before the Deployments, whose apps run without a login: the helper first deletes any Ingress of the namespace
+        # that reaches them outside the single sign-on (left from an older deploy, or made by hand), and drops the
+        # routes of the absent apps
+        - name: The apps' routes
+          ansible.builtin.import_role:
+            name: k8s_route
+          vars:
+            k8s_route_namespace: "{{ k8s_servarr_config.namespace }}"
+            k8s_route_owner: servarr
+            k8s_route_list: "{{ k8s_servarr_routes }}"
+            k8s_route_tls_wildcard: "{{ k8s_servarr_config.tls_wildcard }}"
+
+        # wait: true waits for their pods
+        - name: Apply the servarr Deployments
+          kubernetes.core.k8s:
+            namespace: "{{ k8s_servarr_config.namespace }}"
+            definition: "{{ item }}"
+            apply: true
+            server_side_apply:
+              field_manager: autobott-k8s
+              force_conflicts: true
+            wait: true
+            # first image pulls are large
+            wait_timeout: 600
+          loop: >-
+            {{ query('ansible.builtin.template', 'deployment.yaml.j2')
+               | map('ansible.builtin.from_yaml_all') | map('list') | flatten(levels=1) }}
+          loop_control:
+            label: "{{ item.kind }}/{{ item.metadata.name }}"
+
+        # After the Deployments: the apps are ready and have written their API keys. Not in check mode: a new app
+        # has no config.xml yet, and the API calls would change the apps.
+        - name: Post setup
+          when:
+            - k8s_servarr_config.post_setup.prowlarr.enabled | bool
+              or k8s_servarr_config.post_setup.transmission.enabled | bool
+            - not ansible_check_mode
+          ansible.builtin.import_tasks: setup.yaml
+
+    # ==========================================================================================================
+    # Remove
+    # ==========================================================================================================
+    # The namespace with every app in it and their routes, and its PersistentVolumes; the host directories stay
+    - name: Remove servarr
+      when: k8s_servarr_config.state == 'absent'
+      block:
+        - name: Delete the apps' namespace
+          ansible.builtin.import_role:
+            name: k8s_namespace
+          vars:
+            k8s_namespace_name: "{{ k8s_servarr_config.namespace }}"
+            k8s_namespace_owner: servarr
+            k8s_namespace_state: absent

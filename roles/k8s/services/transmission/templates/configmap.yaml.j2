@@ -1,0 +1,10 @@
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: transmission-cleanup
+data:
+  # autobott's script, reading its targets from /etc/transmission-cleanup.d. A file lookup, not a template one:
+  # bash's array length syntax in the script opens a Jinja comment.
+  transmission-cleanup.sh: |
+{{ lookup('ansible.builtin.file', 'transmission-cleanup.sh') | indent(4, first=true) }}

@@ -1,0 +1,48 @@
+---
+# ============================================================================================================
+# Etna Finance Role Defaults
+# ============================================================================================================
+# A placeholder for etna-finance (https://github.com/andresbott/etna-finance), a personal finance app: it publishes no
+# container image yet, so the role serves a static page that says so (nginx from a ConfigMap), on the app's own route,
+# in its own namespace. The real app replaces it once the image exists. See About.md.
+#
+# Every variable starts with k8s_: this repo reads the same inventory as autobott, whose etnafinance role uses
+# run_role_etnafiance and etnafiance for its bare-OS install on the same hosts.
+
+# Role execution control
+run_role_k8s_etnafinance: false
+
+# User configuration override (will be merged with k8s_etnafinance_defaults)
+k8s_etnafinance: {}
+
+# Default configuration structure
+k8s_etnafinance_defaults:
+  # The namespace the app deploys into: the role makes it and claims it (the namespace helper, k8s_namespace)
+  namespace: etnafinance
+
+  # present, or absent to delete the namespace with everything in it and its routes
+  state: present
+
+  # Pod Security level enforced on the namespace: restricted, or baseline
+  pod_security: restricted
+
+  # nginx-unprivileged image tag of the placeholder page
+  nginx_version: 1.30.5-alpine
+
+  # The app's addresses (the route helper, k8s_route): one Ingress per route. Each route takes the fields
+  #   name               default etnafinance: the Ingress's name, and the Service its paths go to
+  #   hosts              required: the hosts it answers on, e.g. [finance.example.com]
+  #   paths              default [{path: /}], each {path, service, port}
+  #   sso                default false; true: behind the cluster's single sign-on
+  #   sso_except_paths   path prefixes that skip the single sign-on (only with sso), default []
+  #   https_only         default false; true: only over HTTPS
+  #   tls                default host: a certificate from the cluster's issuer for the hosts; "off" (in quotes): the
+  #                      ingress controller's default certificate
+  #   link               default true: listed on the front page
+  #   title              its name there, default Etna Finance
+  #   link_path          the path of its link there, default /
+  # sso, https_only and link are true or false without quotes. A list: the inventory writes the whole route, e.g.
+  # routes: [{hosts: [finance.example.com]}]. []: no address.
+  routes:
+    - name: etnafinance
+      hosts: []

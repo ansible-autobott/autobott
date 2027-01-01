@@ -1,0 +1,139 @@
+---
+# ============================================================================================================
+# Monitoring Role Defaults
+# ============================================================================================================
+# Prometheus, Alertmanager, Grafana and kube-state-metrics in their own namespace. Prometheus collects the node's data
+# from the kubelet (cAdvisor: CPU, memory, filesystems, network interfaces), the state of the pods from
+# kube-state-metrics (restarts, OOM kills, pods not ready) and the request traffic from the cluster's ingress controller.
+# Grafana sits behind the cluster's single sign-on and logs in the user the sign-on names, as admin. No node exporter:
+# it needs host access, which the namespace's Pod Security level (restricted) keeps out. See About.md.
+#
+# Every variable starts with k8s_: this repo reads the same inventory as autobott, whose roles use
+# run_role_<name> and <name> for their bare-OS installs on the same hosts.
+
+# Role execution control
+run_role_k8s_monitoring: false
+
+# User configuration override (will be merged with k8s_monitoring_defaults)
+k8s_monitoring: {}
+
+# Default configuration structure
+k8s_monitoring_defaults:
+  # The namespace the stack deploys into: the role makes it and claims it (the namespace helper, k8s_namespace)
+  namespace: monitoring
+
+  # present, or absent to delete the namespace with everything in it, its PersistentVolumes and the role's
+  # ClusterRoles and ClusterRoleBindings (the host directories stay)
+  state: present
+
+  # Pod Security level enforced on the namespace: restricted, or baseline
+  pod_security: restricted
+
+  # Host directory of the data: <data_dir>/prometheus (Prometheus's database) and <data_dir>/grafana (Grafana's users,
+  # settings and own dashboards). Root creates them, owned by the uid of each, mode 0750.
+  data_dir: /var/lib/autobott-k8s/monitoring
+
+  # How often Prometheus scrapes its targets and evaluates its alert rules
+  scrape_interval: 1m
+  evaluation_interval: 1m
+
+  prometheus:
+    version: v3.17.0
+    # How long Prometheus keeps its data, e.g. 15d, 30d
+    retention: 15d
+    # User and group Prometheus runs as, and owns <data_dir>/prometheus
+    uid: 65534
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        memory: 1Gi
+
+  alertmanager:
+    version: v0.35.1
+    # Put "as is" in Alertmanager's configuration. The route sends every alert to the receiver "null" (nowhere) unless
+    # one of routes matches. See https://prometheus.io/docs/alerting/latest/configuration/.
+    # receivers: a list of receivers, e.g.
+    #   - name: webhook
+    #     webhook_configs:
+    #       - url: https://hooks.example.com/alert
+    receivers: []
+    # routes: the child routes of the top route, e.g.
+    #   - receiver: webhook
+    #     matchers:
+    #       - severity="critical"
+    routes: []
+    # inhibit_rules: e.g.
+    #   - source_matchers: [severity="critical"]
+    #     target_matchers: [severity="warning"]
+    #     equal: [alertname, namespace]
+    inhibit_rules: []
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+      limits:
+        memory: 128Mi
+
+  grafana:
+    version: 13.4.1
+    # User and group Grafana runs as, and owns <data_dir>/grafana
+    uid: 472
+    # Password of Grafana's own admin login, the fallback when the single sign-on is down. Required, from the inventory
+    # secrets. Grafana takes it on its first start only: later changes go through Grafana itself.
+    admin_password: ""
+    # The request header that names the user the single sign-on let in. Grafana logs that user in (and creates them on
+    # their first visit) as admin.
+    user_header: Remote-User
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        memory: 512Mi
+
+  kube_state_metrics:
+    version: v2.21.0
+    resources:
+      requests:
+        cpu: 10m
+        memory: 64Mi
+      limits:
+        memory: 256Mi
+
+  # Alert rule files loaded into Prometheus, from the role's files/rules/:
+  #   deadManSwitch.yaml   an alert that always fires, to check that alerts reach their receiver
+  #   instanceDown.yaml    a scrape target is down
+  #   node.yaml            the node's filesystems run out of space
+  #   workloads.yaml       pods that crash-loop, restart, are OOM-killed or not ready; workloads missing replicas
+  rules_files:
+    - deadManSwitch.yaml
+    - instanceDown.yaml
+    - node.yaml
+    - workloads.yaml
+
+  # Grafana dashboards, from the role's files/dashboards/:
+  #   node.json        the node: CPU, memory, filesystems, network per interface
+  #   workloads.json   the pods: restarts, OOM kills, not ready, CPU and memory
+  #   traffic.json     the requests through the ingress controller, per service
+  dashboards:
+    - node.json
+    - workloads.json
+    - traffic.json
+
+  # The stack's addresses (the route helper, k8s_route): one Ingress per route. Each route takes the fields
+  #   name               default grafana: the Ingress's name, and the Service its paths go to. prometheus or
+  #                      alertmanager open those too (no login of their own: behind the single sign-on only)
+  #   hosts              required, e.g. [grafana.example.com]
+  #   paths              default [{path: /}], each {path, service, port}
+  #   sso                default true: behind the cluster's single sign-on. false fails: none of the three has a
+  #                      login that may face the internet alone (Grafana trusts the sign-on's user header)
+  #   https_only         default false; true: only over HTTPS
+  #   tls                default host: a certificate from the cluster's issuer; "off" (in quotes): the ingress
+  #                      controller's default certificate
+  #   link               default true: listed on the front page
+  #   title, link_path   the name and path of its link
+  # sso, https_only and link are true or false without quotes. []: no address.
+  # E.g. routes: [{hosts: [grafana.example.com]}, {name: prometheus, hosts: [prometheus.example.com], link: false}]
+  routes: []

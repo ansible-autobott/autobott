@@ -1,0 +1,40 @@
+{% set config = k8s_transmission_config %}
+---
+# Web UI and RPC: the download client of the *arrs, transmission.transmission:9091
+apiVersion: v1
+kind: Service
+metadata:
+  name: transmission
+  # With sso it stays behind the single sign-on: the route helper (k8s_route) refuses a route to it without sso
+{% if config.sso | bool %}
+  labels:
+    autobott-k8s/sso: required
+{% endif %}
+spec:
+  selector:
+    app.kubernetes.io/name: transmission
+  ports:
+    - name: http
+      port: 9091
+      targetPort: http
+---
+# Incoming peer connections. With expose_peer_port a LoadBalancer, published on the host's address by k3s's
+# ServiceLB. Always rendered (resources dropped from a template are not pruned), so turning it off makes it a
+# ClusterIP Service again.
+apiVersion: v1
+kind: Service
+metadata:
+  name: transmission-peers
+spec:
+  type: {{ 'LoadBalancer' if config.expose_peer_port | bool else 'ClusterIP' }}
+  selector:
+    app.kubernetes.io/name: transmission
+  ports:
+    - name: peer-tcp
+      port: {{ config.peer_port }}
+      targetPort: peer-tcp
+      protocol: TCP
+    - name: peer-udp
+      port: {{ config.peer_port }}
+      targetPort: peer-udp
+      protocol: UDP

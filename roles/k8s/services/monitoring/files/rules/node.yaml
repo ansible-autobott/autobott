@@ -1,0 +1,27 @@
+---
+# The node's filesystems, from cAdvisor's root container (id="/"): the block devices only, not the tmpfs mounts
+# (/run, /tmp, /dev/shm), whose device cAdvisor names by their mount point
+groups:
+  - name: node
+    rules:
+      - alert: DiskSpaceLow
+        expr: >-
+          (1 - container_fs_usage_bytes{job="cadvisor", id="/", device=~"/dev/.+"}
+               / container_fs_limit_bytes{job="cadvisor", id="/", device=~"/dev/.+"}) * 100 < 10
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Disk space below 10% on {{ $labels.node }}"
+          description: "{{ $labels.device }} on {{ $labels.node }} has {{ $value | printf \"%.1f\" }}% free."
+
+      - alert: DiskSpaceLow
+        expr: >-
+          (1 - container_fs_usage_bytes{job="cadvisor", id="/", device=~"/dev/.+"}
+               / container_fs_limit_bytes{job="cadvisor", id="/", device=~"/dev/.+"}) * 100 < 5
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Disk space below 5% on {{ $labels.node }}"
+          description: "{{ $labels.device }} on {{ $labels.node }} has {{ $value | printf \"%.1f\" }}% free."

@@ -1,0 +1,46 @@
+---
+# The ingress controller may reach the server, and nothing else of the namespace
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ingress-controller
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: server
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ k8s_config.ingress.namespace }}
+          podSelector:
+            matchLabels: {{ k8s_config.ingress.pod_labels | to_json }}
+      ports:
+        - port: 2283
+---
+# The server reaches the machine learning and Valkey. The server reaches the shared PostgreSQL through that one's
+# NetworkPolicy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-server
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values:
+          - machine-learning
+          - valkey
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: server
+      ports:
+        - port: 3003
+        - port: 6379

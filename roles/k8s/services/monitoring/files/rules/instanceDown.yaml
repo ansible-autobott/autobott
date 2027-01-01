@@ -1,0 +1,13 @@
+---
+# A scrape target that doesn't answer (from autobott's prometheus role)
+groups:
+  - name: endpoints
+    rules:
+      - alert: InstanceDown
+        expr: up == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Instance {{ $labels.instance }} down"
+          description: "{{ $labels.instance }} of job {{ $labels.job }} has been down for more than 5 minutes."

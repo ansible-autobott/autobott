@@ -1,0 +1,26 @@
+---
+# ============================================================================================================
+# Transmission Role: the workload
+# ============================================================================================================
+# Imported by tasks/main.yaml before or after the routes, depending on sso (see the comment there). wait: true waits
+# for the pod: the Deployment recreates it, so the old pod is gone once this returns.
+- name: Apply the transmission Deployment and CronJob
+  kubernetes.core.k8s:
+    namespace: "{{ k8s_transmission_config.namespace }}"
+    definition: "{{ item }}"
+    apply: true
+    server_side_apply:
+      field_manager: autobott-k8s
+      force_conflicts: true
+    wait: true
+    # first image pulls are large
+    wait_timeout: 600
+  loop: >-
+    {{ query('ansible.builtin.template', *k8s_transmission_manifests)
+       | map('ansible.builtin.from_yaml_all') | map('list') | flatten(levels=1) }}
+  loop_control:
+    label: "{{ item.kind }}/{{ item.metadata.name }}"
+  vars:
+    k8s_transmission_manifests:
+      - deployment.yaml.j2
+      - cronjob.yaml.j2

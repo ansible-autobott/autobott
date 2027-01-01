@@ -1,0 +1,32 @@
+---
+# The site, for the routes: web.<tenant>:80
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+spec:
+  selector:
+    app.kubernetes.io/name: web
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+{% if k8s_vhosts_tenant.sftp.enabled %}
+---
+# The SFTP server (sftp.enabled), published by the cluster on sftp.port of the node (ServiceLB; the port must be in
+# autobott's k3s.servicelb_ports), or on a load balancer's address elsewhere. Local: sshd sees the client's own
+# address, so its penalties for failed logins hit that client only, not everyone behind one forwarding address.
+apiVersion: v1
+kind: Service
+metadata:
+  name: sftp
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  selector:
+    app.kubernetes.io/name: sftp
+  ports:
+    - name: sftp
+      port: {{ k8s_vhosts_tenant.sftp.port }}
+      targetPort: sftp
+{% endif %}

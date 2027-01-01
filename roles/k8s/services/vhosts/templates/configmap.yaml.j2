@@ -1,0 +1,122 @@
+{#
+  nginx of the site. The image's own config is off (DISABLE_DEFAULT_CONFIG: its entrypoint would write into the
+  read-only root), so this is the whole of it: nginx.conf, and the server block default.conf per type.
+#}
+{% set tenant = k8s_vhosts_tenant %}
+{% set root = '/var/www/html' ~ ('/' ~ tenant.document_root if tenant.document_root else '') %}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nginx
+data:
+  nginx.conf: |
+    worker_processes 1;
+    error_log /dev/stderr warn;
+    pid /run/nginx.pid;
+    daemon off;
+
+    events {
+        worker_connections 1024;
+    }
+
+    http {
+        include /etc/nginx/mime.types;
+        default_type application/octet-stream;
+        server_tokens off;
+        log_format main '$http_x_forwarded_for - $remote_user [$time_local] "$request" '
+                        '$status $body_bytes_sent "$http_referer" "$http_user_agent"';
+        map $request_uri $loggable {
+            /healthcheck 0;
+            default 1;
+        }
+        access_log /dev/stdout main if=$loggable;
+        sendfile on;
+        keepalive_timeout 65;
+
+        # The largest request body, as PHP's post_max_size
+        client_max_body_size {{ tenant.php.post_max_size }};
+
+        gzip on;
+        gzip_vary on;
+        gzip_proxied any;
+        gzip_comp_level 5;
+        gzip_min_length 256;
+        gzip_types text/plain text/css text/xml text/javascript application/javascript application/json
+                   application/xml application/rss+xml application/atom+xml application/manifest+json
+                   image/svg+xml font/ttf font/otf application/vnd.ms-fontobject;
+
+        # The ingress controller ends TLS: PHP learns from it that the browser came over HTTPS (only the controller
+        # reaches this pod, so the header is its own)
+        map $http_x_forwarded_proto $fastcgi_https {
+            default "";
+            https on;
+        }
+
+        include /etc/nginx/conf.d/*.conf;
+    }
+
+  default.conf: |
+    server {
+        listen 8080 default_server;
+        server_name _;
+        root {{ root }};
+        index {{ 'index.php ' if tenant.type == 'php' else '' }}index.html index.htm;
+        charset utf-8;
+        absolute_redirect off;
+
+        # PHP-FPM's ping, which the image's start-up check (s6) waits for. The site's own /healthcheck is hidden by
+        # it; from outside it answers only its status.
+        location = /healthcheck {
+            access_log off;
+            fastcgi_read_timeout 5s;
+            include fastcgi_params;
+            fastcgi_param SCRIPT_NAME /healthcheck;
+            fastcgi_param SCRIPT_FILENAME /healthcheck;
+            fastcgi_pass 127.0.0.1:9000;
+        }
+
+        # Hidden files (.git, .env, .htaccess) stay private, except /.well-known
+        location ~ /\.(?!well-known/) {
+            deny all;
+        }
+
+        # Nor backups, dumps, logs and config files left in the site
+        location ~* (?:#.*#|\.(?:bak|conf|config|dist|inc|ini|log|sh|sql|sw[op])|~)$ {
+            deny all;
+        }
+{% if tenant.type != 'php' %}
+
+        # No PHP here: a PHP file would go out as its source (credentials in a config file, for one)
+        location ~* \.(?:php[0-9]?|phtml|phar)$ {
+            deny all;
+        }
+{% endif %}
+{% if tenant.type == 'php' %}
+
+        location / {
+            try_files $uri $uri/ /index.php?$args;
+        }
+
+        location ~ \.php$ {
+            try_files $uri =404;
+            fastcgi_pass 127.0.0.1:9000;
+            fastcgi_index index.php;
+            include fastcgi_params;
+            fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+            fastcgi_param HTTPS $fastcgi_https if_not_empty;
+            fastcgi_read_timeout 300s;
+        }
+{% elif tenant.type == 'spa' %}
+
+        # Unknown paths are the app's own: index.html routes them
+        location / {
+            try_files $uri /index.html;
+        }
+{% else %}
+
+        location / {
+            try_files $uri $uri/ =404;
+        }
+{% endif %}
+    }

@@ -1,0 +1,245 @@
+---
+# ============================================================================================================
+# Monitoring Role
+# ============================================================================================================
+# Prometheus, Alertmanager, Grafana and kube-state-metrics in their own namespace (k8s_monitoring.namespace). Root makes
+# the namespace and claims it for this role (the namespace helper, k8s_namespace), reserves the data directories as
+# PersistentVolumes (the volumes helper, k8s_volumes), applies the cluster-wide read access of Prometheus and
+# kube-state-metrics (ClusterRoles and their bindings, labelled autobott-k8s/owner=monitoring), the NetworkPolicies,
+# ServiceAccounts, ConfigMaps, the Secret, the claims and the Services, then the routes (the route helper, k8s_route),
+# then the Deployments. state: absent deletes the namespace, then the ClusterRoles and their bindings. See About.md.
+
+- name: Main monitoring deployment
+  tags:
+    - k8s-monitoring
+    - k8s_monitoring
+  when: run_role_k8s_monitoring | bool
+  block:
+    # no_log: from -v on, the result would print Grafana's admin password
+    - name: Set merged monitoring configuration
+      ansible.builtin.set_fact:
+        k8s_monitoring_config: "{{ k8s_monitoring_defaults | combine(k8s_monitoring, recursive=true) }}"
+      no_log: true
+
+    - name: Fail if the state is not valid
+      ansible.builtin.assert:
+        that:
+          - k8s_monitoring_config.state in ['present', 'absent']
+        fail_msg: "k8s_monitoring.state must be present or absent (got '{{ k8s_monitoring_config.state }}')."
+        quiet: true
+
+    # Not checked on absent: removing the stack needs none of its settings
+    - name: Check the settings
+      when: k8s_monitoring_config.state == 'present'
+      block:
+        - name: Fail if Grafana's admin password is not set
+          ansible.builtin.assert:
+            that:
+              - k8s_monitoring_config.grafana.admin_password | default('', true) | string | length > 0
+            fail_msg: >-
+              Set Grafana's admin password in the inventory secrets: k8s_monitoring.grafana.admin_password. It is the
+              fallback login when the single sign-on is down.
+            quiet: true
+
+        - name: Fail if the rule files or the dashboards are not lists
+          ansible.builtin.assert:
+            that:
+              - k8s_monitoring_config.rules_files is sequence and k8s_monitoring_config.rules_files is not string
+              - k8s_monitoring_config.rules_files is not mapping
+              - k8s_monitoring_config.dashboards is sequence and k8s_monitoring_config.dashboards is not string
+              - k8s_monitoring_config.dashboards is not mapping
+            fail_msg: >-
+              k8s_monitoring.rules_files and k8s_monitoring.dashboards must be lists of file names (got
+              {{ k8s_monitoring_config.rules_files | to_json }} and {{ k8s_monitoring_config.dashboards | to_json }}).
+            quiet: true
+
+        # The route helper checks the rest of each route. The hosts default to none: a route without one would be the
+        # cluster's catch-all, which is the front page's.
+        - name: Fail if a route is not a mapping or has no host
+          ansible.builtin.assert:
+            that:
+              - k8s_monitoring_config.routes is sequence and k8s_monitoring_config.routes is not string
+              - k8s_monitoring_config.routes is not mapping
+              - k8s_monitoring_config.routes | reject('mapping') | list | length == 0
+              - k8s_monitoring_config.routes | rejectattr('hosts', 'defined') | list | length == 0
+              - k8s_monitoring_config.routes | map(attribute='hosts') | reject | list | length == 0
+            fail_msg: >-
+              k8s_monitoring.routes must be a list of routes, each with its hosts, e.g. routes: [{hosts:
+              [grafana.example.com]}] ([]: no address), got {{ k8s_monitoring_config.routes | to_json }}.
+            quiet: true
+
+        # The route helper lets sso_except_paths skip the sign-on on purpose (an app's API with its own key). Here no
+        # path may: Prometheus and Alertmanager have no login, and Grafana logs in whoever the user header names, so a
+        # client could send that header itself.
+        - name: Fail if a route lets paths skip the single sign-on
+          ansible.builtin.assert:
+            that:
+              - >-
+                k8s_monitoring_config.routes | selectattr('sso_except_paths', 'defined')
+                | selectattr('sso_except_paths') | list | length == 0
+            fail_msg: >-
+              k8s_monitoring.routes: sso_except_paths is not allowed here. Grafana trusts the single sign-on's user
+              header, and Prometheus and Alertmanager have no login: every path must go through the sign-on.
+            quiet: true
+
+    # ==========================================================================================================
+    # Deploy
+    # ==========================================================================================================
+    - name: Deploy monitoring
+      when: k8s_monitoring_config.state == 'present'
+      module_defaults:
+        group/kubernetes.core.k8s: "{{ k8s_admin_access }}"
+      block:
+        # The defaults of a route that the inventory may leave out: Grafana, behind the single sign-on, on the front
+        # page. Grafana's own address (root URL) is the first host of its first route.
+        - name: Set the routes with their defaults
+          ansible.builtin.set_fact:
+            k8s_monitoring_routes: >-
+              {%- set ns = namespace(routes=[]) -%}
+              {%- for route in k8s_monitoring_config.routes -%}
+              {%-   set ns.routes = ns.routes + [{'name': 'grafana', 'sso': true, 'tls': 'host', 'title': 'Grafana'}
+                                                 | combine(route)] -%}
+              {%- endfor -%}
+              {{ ns.routes }}
+
+        - name: Set Grafana's address
+          vars:
+            k8s_monitoring_grafana_routes: "{{ k8s_monitoring_routes | selectattr('name', 'equalto', 'grafana') | list }}"
+            k8s_monitoring_port: >-
+              {{ '' if k8s_config.ingress.https_port | int == 443 else ':' ~ k8s_config.ingress.https_port }}
+          ansible.builtin.set_fact:
+            k8s_monitoring_grafana_url: >-
+              {{ ('https://' ~ k8s_monitoring_grafana_routes[0].hosts[0] ~ k8s_monitoring_port ~ '/')
+                 if k8s_monitoring_grafana_routes else '' }}
+
+        - name: The stack's namespace
+          ansible.builtin.import_role:
+            name: k8s_namespace
+          vars:
+            k8s_namespace_name: "{{ k8s_monitoring_config.namespace }}"
+            k8s_namespace_owner: monitoring
+            k8s_namespace_pod_security: "{{ k8s_monitoring_config.pod_security }}"
+
+        - name: Reserve the data directories as PersistentVolumes
+          ansible.builtin.import_role:
+            name: k8s_volumes
+          vars:
+            k8s_volumes_namespace: "{{ k8s_monitoring_config.namespace }}"
+            k8s_volumes_list:
+              - name: prometheus
+                path: "{{ k8s_monitoring_config.data_dir }}/prometheus"
+                owner: "{{ k8s_monitoring_config.prometheus.uid }}"
+                group: "{{ k8s_monitoring_config.prometheus.uid }}"
+                mode: "0750"
+              - name: grafana
+                path: "{{ k8s_monitoring_config.data_dir }}/grafana"
+                owner: "{{ k8s_monitoring_config.grafana.uid }}"
+                group: "{{ k8s_monitoring_config.grafana.uid }}"
+                mode: "0750"
+
+        # Cluster-wide: no namespace. Named after the namespace, labelled with the owner, so state: absent finds them.
+        - name: Apply the cluster-wide read access of Prometheus and kube-state-metrics
+          kubernetes.core.k8s:
+            definition: "{{ item }}"
+            apply: true
+            server_side_apply:
+              field_manager: autobott-k8s
+              force_conflicts: true
+          loop: >-
+            {{ query('ansible.builtin.template', 'clusterrole.yaml.j2', 'clusterrolebinding.yaml.j2')
+               | map('ansible.builtin.from_yaml_all') | map('list') | flatten(levels=1) }}
+          loop_control:
+            label: "{{ item.kind }}/{{ item.metadata.name }}"
+
+        # One template per resource kind, applied in the order of k8s_monitoring_manifests: the NetworkPolicies first,
+        # so no pod ever starts unisolated; the ServiceAccounts, ConfigMaps, the Secret, the claims and the Services
+        # before the routes and the Deployments that use them. The Secret is applied with no_log. The manifests don't
+        # set the namespace: the task does. Same apply as roles/k8s/services/samplecontent.
+        - name: Apply the monitoring manifests
+          kubernetes.core.k8s:
+            namespace: "{{ k8s_monitoring_config.namespace }}"
+            definition: "{{ item }}"
+            apply: true
+            server_side_apply:
+              field_manager: autobott-k8s
+              force_conflicts: true
+            wait: true
+          loop: >-
+            {{ query('ansible.builtin.template', *k8s_monitoring_manifests)
+               | map('ansible.builtin.from_yaml_all') | map('list') | flatten(levels=1) }}
+          loop_control:
+            label: "{{ item.kind }}/{{ item.metadata.name }}"
+          no_log: "{{ item.kind == 'Secret' }}"
+          vars:
+            k8s_monitoring_manifests:
+              - netpol.yaml.j2
+              - serviceaccount.yaml.j2
+              - configmap.yaml.j2
+              - secret.yaml.j2
+              - pvc.yaml.j2
+              - service.yaml.j2
+
+        - name: The stack's routes
+          ansible.builtin.import_role:
+            name: k8s_route
+          vars:
+            k8s_route_namespace: "{{ k8s_monitoring_config.namespace }}"
+            k8s_route_owner: monitoring
+            k8s_route_list: "{{ k8s_monitoring_routes }}"
+
+        # kube-state-metrics, Prometheus, Alertmanager, Grafana: wait: true waits for each pod
+        - name: Apply the monitoring Deployments
+          kubernetes.core.k8s:
+            namespace: "{{ k8s_monitoring_config.namespace }}"
+            definition: "{{ item }}"
+            apply: true
+            server_side_apply:
+              field_manager: autobott-k8s
+              force_conflicts: true
+            wait: true
+            # first image pulls
+            wait_timeout: 600
+          loop: >-
+            {{ query('ansible.builtin.template', 'deployment.yaml.j2')
+               | map('ansible.builtin.from_yaml_all') | map('list') | flatten(levels=1) }}
+          loop_control:
+            label: "{{ item.kind }}/{{ item.metadata.name }}"
+
+    # ==========================================================================================================
+    # Remove
+    # ==========================================================================================================
+    # The namespace with everything in it (the stack, its routes) and its PersistentVolumes, then the role's
+    # cluster-wide objects; the host directories stay
+    - name: Remove monitoring
+      when: k8s_monitoring_config.state == 'absent'
+      module_defaults:
+        group/kubernetes.core.k8s: "{{ k8s_admin_access }}"
+      block:
+        - name: Delete the stack's namespace
+          ansible.builtin.import_role:
+            name: k8s_namespace
+          vars:
+            k8s_namespace_name: "{{ k8s_monitoring_config.namespace }}"
+            k8s_namespace_owner: monitoring
+            k8s_namespace_state: absent
+
+        - name: Find the role's ClusterRoleBindings and ClusterRoles
+          kubernetes.core.k8s_info:
+            api_version: rbac.authorization.k8s.io/v1
+            kind: "{{ item }}"
+            label_selectors:
+              - autobott-k8s/owner=monitoring
+          loop:
+            - ClusterRoleBinding
+            - ClusterRole
+          register: k8s_monitoring_cluster_objects
+
+        - name: Delete the role's ClusterRoleBindings and ClusterRoles
+          kubernetes.core.k8s:
+            api_version: rbac.authorization.k8s.io/v1
+            kind: "{{ item.kind }}"
+            name: "{{ item.metadata.name }}"
+            state: absent
+          loop: "{{ k8s_monitoring_cluster_objects.results | map(attribute='resources') | flatten }}"
+          loop_control:
+            label: "{{ item.kind }}/{{ item.metadata.name }}"

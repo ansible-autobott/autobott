@@ -1,0 +1,236 @@
+{% set config = k8s_immich_config %}
+{% set database_secret = config.namespace ~ '-postgres' %}
+{#
+  The pods' security context: no fsGroup, it would chown the host directories (and the external libraries) at every
+  start. The containers', the same for all of them.
+#}
+{% set container_security %}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+{% endset %}
+---
+# Valkey (a Redis): immich's job queues, in memory only
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: valkey
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: valkey
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: valkey
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # The image's valkey user
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: valkey
+          image: docker.io/valkey/valkey:{{ config.valkey_version }}
+          # No snapshots, no append-only file: the queues live in memory only
+          args:
+            - --save
+            - ""
+            - --appendonly
+            - "no"
+          ports:
+            - name: redis
+              containerPort: 6379
+          readinessProbe:
+            exec:
+              command:
+                - valkey-cli
+                - ping
+          resources: {{ config.resources.valkey | to_json }}
+{{ container_security }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          emptyDir: {}
+{% if config.machine_learning %}
+---
+# Machine learning: smart search, faces, OCR. The server calls it; it downloads its models into the cache on first use.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: machine-learning
+spec:
+  replicas: 1
+  # One pod on the model cache at a time
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: machine-learning
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: machine-learning
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ config.uid }}
+        runAsGroup: {{ config.gid }}
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: machine-learning
+          image: ghcr.io/immich-app/immich-machine-learning:{{ config.version }}
+          env:
+            # The image keeps its models and Hugging Face's files under /cache
+            - name: MACHINE_LEARNING_CACHE_FOLDER
+              value: /cache
+            # Python's and its libraries' own files: the root filesystem is read-only
+            - name: HOME
+              value: /tmp
+{% if k8s_config.timezone %}
+            - name: TZ
+              value: "{{ k8s_config.timezone }}"
+{% endif %}
+          ports:
+            - name: http
+              containerPort: 3003
+          readinessProbe:
+            httpGet:
+              path: /ping
+              port: http
+          resources: {{ config.resources.machine_learning | to_json }}
+{{ container_security }}
+          volumeMounts:
+            - name: cache
+              mountPath: /cache
+              subPath: machine-learning
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: cache
+          persistentVolumeClaim:
+            claimName: cache
+        - name: tmp
+          emptyDir: {}
+{% endif %}
+---
+# The server: web UI, API, and the background jobs
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: server
+spec:
+  replicas: 1
+  # Never two servers on the uploads and the database migrations at once
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: server
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: server
+        # The shared PostgreSQL only lets in the pods that carry this label
+        autobott-k8s/postgres-client: "true"
+    spec:
+      automountServiceAccountToken: false
+      # Immich reads IMMICH_* variables as its settings: the variables of the Service immich (IMMICH_PORT=tcp://...)
+      # would replace its port
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ config.uid }}
+        runAsGroup: {{ config.gid }}
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: server
+          image: ghcr.io/immich-app/immich-server:{{ config.version }}
+          env:
+            # The database login of the PostgreSQL helper's Secret, put together into DB_URL below
+{% for key in ['POSTGRES_HOST', 'POSTGRES_PORT', 'POSTGRES_DB', 'POSTGRES_USER', 'POSTGRES_PASSWORD'] %}
+            - name: {{ key }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ database_secret }}
+                  key: {{ key }}
+{% endfor %}
+            # Over TLS, without checking the server's certificate (CloudNativePG's own CA): the shared PostgreSQL only
+            # takes connections with TLS. The password is letters and digits only, nothing to escape.
+            - name: DB_URL
+              value: "postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@$(POSTGRES_HOST):$(POSTGRES_PORT)/$(POSTGRES_DB)?sslmode=no-verify"
+            - name: DB_VECTOR_EXTENSION
+              value: vectorchord
+            - name: REDIS_HOSTNAME
+              value: valkey
+            - name: REDIS_PORT
+              value: "6379"
+{% if config.machine_learning %}
+            - name: IMMICH_MACHINE_LEARNING_URL
+              value: http://machine-learning:3003
+{% else %}
+            - name: IMMICH_MACHINE_LEARNING_ENABLED
+              value: "false"
+{% endif %}
+            - name: IMMICH_LOG_LEVEL
+              value: "{{ config.log_level }}"
+{% if config.trusted_proxies %}
+            - name: IMMICH_TRUSTED_PROXIES
+              value: "{{ config.trusted_proxies }}"
+{% endif %}
+{% if k8s_config.timezone %}
+            - name: TZ
+              value: "{{ k8s_config.timezone }}"
+{% endif %}
+          ports:
+            - name: http
+              containerPort: 2283
+          readinessProbe:
+            httpGet:
+              path: /api/server/ping
+              port: http
+          resources: {{ config.resources.server | to_json }}
+{{ container_security }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: cache
+              mountPath: /cache
+              subPath: server
+            - name: tmp
+              mountPath: /tmp
+{% for volume in config.volumes %}
+            # an external library at its host path, read-only unless read_only: false
+            - name: {{ volume.name }}
+              mountPath: {{ volume.path }}
+              readOnly: {{ volume.read_only | default(true) | bool | to_json }}
+{% endfor %}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: data
+        - name: cache
+          persistentVolumeClaim:
+            claimName: cache
+        - name: tmp
+          emptyDir: {}
+{% for volume in config.volumes %}
+        - name: {{ volume.name }}
+          persistentVolumeClaim:
+            claimName: {{ volume.name }}
+            readOnly: {{ volume.read_only | default(true) | bool | to_json }}
+{% endfor %}

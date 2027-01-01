@@ -1,0 +1,15 @@
+---
+# Docmost's uploads: binds the PersistentVolume root reserved for it, <namespace>-storage (the volumes helper,
+# k8s_volumes)
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: storage
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: ""
+  volumeName: {{ k8s_docmost_config.namespace }}-storage
+  resources:
+    requests:
+      storage: 1Gi

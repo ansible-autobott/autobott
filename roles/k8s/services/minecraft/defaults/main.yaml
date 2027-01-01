@@ -1,0 +1,89 @@
+---
+# ============================================================================================================
+# Minecraft Role Defaults
+# ============================================================================================================
+# A Minecraft Java server (the itzg/minecraft-server image) in its own namespace. Players reach it over raw TCP, not
+# HTTP: it has no route, and its Service is a LoadBalancer that the cluster publishes on server.port of the node (k3s:
+# ServiceLB). That port must also be in autobott's k3s.servicelb_ports, so that the k3s role refuses a host program on
+# it. The world stays in a host directory that root turns into a PersistentVolume (the volumes helper, k8s_volumes).
+# See About.md.
+#
+# Every variable starts with k8s_: this repo reads the same inventory as autobott, whose minecraft role uses
+# run_role_minecraft and minecraft for its bare-OS install on the same hosts.
+
+# Role execution control
+run_role_k8s_minecraft: false
+
+# User configuration override (will be merged with k8s_minecraft_defaults)
+k8s_minecraft: {}
+
+# Default configuration structure
+k8s_minecraft_defaults:
+  # The namespace the server deploys into: the role makes it and claims it (the namespace helper, k8s_namespace)
+  namespace: minecraft
+
+  # present, or absent to delete the namespace with everything in it and its PersistentVolume. The world stays in
+  # data_dir.
+  state: present
+
+  # Pod Security level enforced on the namespace: restricted, or baseline
+  pod_security: restricted
+
+  # Mojang's EULA (https://aka.ms/MinecraftEULA): the server only starts once it is accepted. Set true to accept it;
+  # the role fails while it is false.
+  eula: false
+
+  # docker.io/itzg/minecraft-server image tag: the image's release and its Java. Minecraft 1.20.5 to 1.21.x needs
+  # java21; newer releases may need java25 (https://docker-minecraft-server.readthedocs.io/en/latest/versions/java/).
+  image_tag: 2026.12.2-java21
+
+  # The server the image downloads at start: VANILLA (Mojang's) or PAPER (plugins), and the Minecraft version, e.g.
+  # 1.21.8, or LATEST
+  type: VANILLA
+  version: "1.21.8"
+
+  # Plugin URLs the image downloads into <data_dir>/plugins at start (PLUGINS), only with type PAPER, e.g.
+  # [https://example.com/MyPlugin.jar]
+  plugins: []
+
+  # User and group the server runs as: the owner of data_dir
+  uid: 1000
+  gid: 1000
+
+  # The world, server.properties, the whitelist, the ops and the downloaded server jar, mounted at /data. Root creates
+  # it, owned by uid:gid, mode 0750.
+  data_dir: /var/lib/autobott-k8s/minecraft
+
+  server:
+    # The port players connect to, published on the node: list it in autobott's k3s.servicelb_ports too
+    port: 25565
+    # Java heap: initial (xms) and maximum (xmx), in M or G, e.g. 512M, 2G
+    xms: "512M"
+    xmx: "600M"
+    # level-name: the world's directory in data_dir
+    name: "hello world"
+    motd: "an apple a day, drains your money away"
+    # level-seed, used when the world is created. A string: YAML reads a long number as an integer.
+    seed: "-4172144997902289642"
+    max_players: 2
+    view_distance: 9
+    simulation_distance: 9
+    difficulty: normal
+    # Only players on whitelist_users may join
+    whitelist: true
+    # The whitelist and the admins (ops), each {name, uuid}; uuid is optional (the image looks the name up). Both files
+    # follow these lists on every start: players added or removed in the game are reset.
+    whitelist_users:
+      - name: strawberry
+        uuid: bf227583-56cb-45c0-bdca-d8beb2603738
+      - name: banana
+        uuid: ec89d0b8-6d13-48a7-8101-ebb3cf7a02e1
+    admins:
+      - name: strawberry
+        uuid: bf227583-56cb-45c0-bdca-d8beb2603738
+
+  # Memory of the pod on top of the Java heap (xmx): the JVM's own memory. The pod's memory limit is xmx plus this, in
+  # MiB.
+  memory_overhead_mb: 512
+  # CPU the pod asks for
+  cpu_request: 500m

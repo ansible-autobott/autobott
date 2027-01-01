@@ -15,7 +15,7 @@ import the helpers by their bare names (`roles/k8s/foundation/_helpers` is on th
 
 | File or helper | What it does | Who uses it |
 |------|--------------|-------------|
-| `vars/k8s.yaml` | The cluster settings (`k8s_config`) and the admin login every role reads, and `autobott_k8s_version` | Ansible loads it because it sits next to the playbook; the inventory overrides it (`k8s:`) |
+| `vars/k8s.yaml` | The cluster settings (`k8s_config`) and the admin login every role reads | The "Kubernetes apps" play of `autobott.yaml` loads it with `vars_files`; the inventory overrides it only through `k8s:` |
 | `foundation/_helpers/k8s_namespace` | Creates or deletes one namespace, with its Pod Security level, and claims it for one role (label `autobott-k8s/owner`); checks the admin kubeconfig first | Every app role, first; `foundation/postgres`, `foundation/mariadb`, `foundation/authelia`, `foundation/zitadel` for their own |
 | `foundation/_helpers/k8s_volumes` | Turns a role's host directories into local PersistentVolumes reserved for its namespace | After `k8s_namespace`, in the roles with host directories (the media apps, `foundation/authelia`, `foundation/postgres`, `foundation/mariadb`) |
 | `foundation/_helpers/k8s_postgres` | An app's logins and databases on the shared PostgreSQL, and their Secrets `<name>-postgres` in its namespace | The roles with a PostgreSQL database (`foundation/zitadel`), after `k8s_namespace` |
@@ -357,6 +357,6 @@ Its About.md covers the server, its limits and how apps reach it.
 
 | File | Purpose |
 |------|---------|
-| `vars/k8s.yaml` | Cluster settings (`k8s_defaults`, overridden by the inventory's `k8s`): `k8s_config` with `cnpg`, `postgres`, `mariadb_operator`, `mariadb`, `sso` and `tls`, the login `k8s_admin_access`, `autobott_k8s_version` |
+| `vars/k8s.yaml` | Cluster settings (`k8s_defaults`, overridden by the inventory's `k8s`): `k8s_config` with `cnpg`, `postgres`, `mariadb_operator`, `mariadb`, `sso` and `tls`, the login `k8s_admin_access` |
 | `autobott.yaml` | The play: the roles in order (core, foundation, services, the front page last), without vars |
 | `roles/k8s/foundation/_helpers/*/tasks/main.yaml` | The helpers, each with its inputs in its header |

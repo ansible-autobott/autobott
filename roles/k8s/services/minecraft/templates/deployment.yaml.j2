@@ -1,0 +1,122 @@
+{% set config = k8s_minecraft_config %}
+{% set server = config.server %}
+{#
+  The image's settings: it writes server.properties, the whitelist and the ops from them at every start
+  (https://docker-minecraft-server.readthedocs.io/en/latest/variables/). A player is its UUID when given, else its name.
+#}
+{% set players = namespace(whitelist=[], ops=[]) %}
+{% for player in server.whitelist_users %}
+{%   set players.whitelist = players.whitelist + [player.uuid | default(player.name, true) | string] %}
+{% endfor %}
+{% for player in server.admins %}
+{%   set players.ops = players.ops + [player.uuid | default(player.name, true) | string] %}
+{% endfor %}
+{% set env = {
+     'EULA': 'TRUE',
+     'TYPE': config.type,
+     'VERSION': config.version | string,
+     'INIT_MEMORY': server.xms | string,
+     'MAX_MEMORY': server.xmx | string,
+     'MOTD': server.motd | string,
+     'SEED': server.seed | string,
+     'LEVEL': server.name | string,
+     'MAX_PLAYERS': server.max_players | string,
+     'VIEW_DISTANCE': server.view_distance | string,
+     'SIMULATION_DISTANCE': server.simulation_distance | string,
+     'DIFFICULTY': server.difficulty | string,
+     'SPAWN_PROTECTION': '0',
+     'ENABLE_WHITELIST': server.whitelist | bool | string | upper,
+     'WHITELIST': players.whitelist | join('\n'),
+     'EXISTING_WHITELIST_FILE': 'SYNCHRONIZE',
+     'OPS': players.ops | join('\n'),
+     'EXISTING_OPS_FILE': 'SYNCHRONIZE',
+     'ENABLE_RCON': 'FALSE',
+     'STOP_DURATION': '60',
+   } %}
+{% if config.plugins %}
+{%   set env = env | combine({'PLUGINS': config.plugins | join('\n')}) %}
+{% endif %}
+{% if k8s_config.timezone %}
+{%   set env = env | combine({'TZ': k8s_config.timezone}) %}
+{% endif %}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: minecraft
+spec:
+  replicas: 1
+  # One server on the world at a time: the old pod saves and stops before the new one starts
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: minecraft
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: minecraft
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # The image waits STOP_DURATION (60s) for the server to save the world after its stop command
+      terminationGracePeriodSeconds: 120
+      # The uid:gid that owns data_dir, which is also the image's minecraft user (home /data); no fsGroup, it would
+      # chown the world at every start. As non-root the image skips its root setup (usermod, chown) and starts the
+      # server directly.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ config.uid }}
+        runAsGroup: {{ config.gid }}
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: minecraft
+          image: docker.io/itzg/minecraft-server:{{ config.image_tag }}
+          env:
+{% for name, value in env.items() %}
+            - name: {{ name }}
+              value: {{ value | string | to_json }}
+{% endfor %}
+          ports:
+            - name: minecraft
+              containerPort: 25565
+              protocol: TCP
+          # mc-health pings the server's status, like the image's own health check. The first start downloads the
+          # server and generates the world: the startup probe gives it 15 minutes.
+          startupProbe:
+            exec:
+              command:
+                - mc-health
+            periodSeconds: 10
+            failureThreshold: 90
+          readinessProbe:
+            exec:
+              command:
+                - mc-health
+            periodSeconds: 30
+            timeoutSeconds: 10
+          resources:
+            requests:
+              cpu: {{ config.cpu_request }}
+              memory: {{ k8s_minecraft_memory_mb }}Mi
+            limits:
+              memory: {{ k8s_minecraft_memory_mb }}Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            # Java's and the image's helper's temporary files
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: data
+        - name: tmp
+          emptyDir: {}

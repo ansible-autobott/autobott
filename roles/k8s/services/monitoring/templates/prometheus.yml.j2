@@ -1,0 +1,69 @@
+{% set sa = '/var/run/secrets/kubernetes.io/serviceaccount' %}
+{% set ingress = k8s_config.ingress %}
+# Prometheus's configuration, rendered by autobott-k8s (services/monitoring): edits here are overwritten
+global:
+  scrape_interval: {{ k8s_monitoring_config.scrape_interval }}
+  evaluation_interval: {{ k8s_monitoring_config.evaluation_interval }}
+
+rule_files:
+  - /etc/prometheus-rules/*.yaml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: [alertmanager:9093]
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: [localhost:9090]
+
+  - job_name: alertmanager
+    static_configs:
+      - targets: [alertmanager:9093]
+
+  # The state of the cluster's objects: pods, restarts, OOM kills, replicas
+  - job_name: kube-state-metrics
+    honor_labels: true
+    static_configs:
+      - targets: [kube-state-metrics:8080]
+
+{% for job, path in [('kubelet', 'metrics'), ('cadvisor', 'metrics/cadvisor')] %}
+  # The kubelet of every node{{ ' (cAdvisor: the containers, and with id="/" the node itself: CPU, memory, filesystems, network interfaces)' if job == 'cadvisor' else '' }},
+  # on the kubelet's own port (the node's address, 10250), with Prometheus's token (nodes/metrics). Not through the
+  # API server's node proxy: that needs nodes/proxy, the whole kubelet API.
+  - job_name: {{ job }}
+    scheme: https
+    metrics_path: /{{ path }}
+    authorization:
+      credentials_file: {{ sa }}/token
+    tls_config:
+      ca_file: {{ sa }}/ca.crt
+    kubernetes_sd_configs:
+      - role: node
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_node_name]
+        target_label: instance
+      - source_labels: [__meta_kubernetes_node_name]
+        target_label: node
+
+{% endfor %}
+{% if ingress.metrics_port | default('', true) %}
+  # The request traffic through the cluster's ingress controller: its pods' metrics port
+  - job_name: ingress
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          names: [{{ ingress.namespace }}]
+    relabel_configs:
+{% for key, value in ingress.pod_labels.items() %}
+      - source_labels: [__meta_kubernetes_pod_label_{{ key | regex_replace('[^a-zA-Z0-9_]', '_') }}]
+        regex: {{ value | to_json }}
+        action: keep
+{% endfor %}
+      - source_labels: [__meta_kubernetes_pod_container_port_name]
+        regex: {{ ingress.metrics_port | to_json }}
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+{% endif %}

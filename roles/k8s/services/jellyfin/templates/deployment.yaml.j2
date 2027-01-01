@@ -1,0 +1,98 @@
+{% set config = k8s_jellyfin_config %}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: jellyfin
+spec:
+  replicas: 1
+  # Jellyfin keeps an SQLite database: never two pods on it at once
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: jellyfin
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: jellyfin
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # The uid:gid that owns the host directories; no fsGroup, it would chown the media libraries
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ config.uid }}
+        runAsGroup: {{ config.gid }}
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: jellyfin
+          image: docker.io/jellyfin/jellyfin:{{ config.version }}
+          # The image's entrypoint, with the umask of the files jellyfin writes
+          command:
+            - /bin/sh
+            - -c
+            - "umask {{ config.umask }} && exec /jellyfin/jellyfin"
+          # Every directory at its host path: the database stores absolute paths
+          env:
+            - name: JELLYFIN_DATA_DIR
+              value: {{ k8s_jellyfin_dirs.data }}
+            - name: JELLYFIN_CONFIG_DIR
+              value: {{ k8s_jellyfin_dirs.config }}
+            - name: JELLYFIN_CACHE_DIR
+              value: {{ k8s_jellyfin_dirs.cache }}
+            - name: JELLYFIN_LOG_DIR
+              value: {{ k8s_jellyfin_dirs.log }}
+            # the image points it at /cache, outside the volumes
+            - name: XDG_CACHE_HOME
+              value: {{ k8s_jellyfin_dirs.cache }}
+{% if config.published_url %}
+            - name: JELLYFIN_PublishedServerUrl
+              value: "{{ config.published_url }}"
+{% endif %}
+{% if k8s_config.timezone %}
+            - name: TZ
+              value: "{{ k8s_config.timezone }}"
+{% endif %}
+          ports:
+            - name: http
+              containerPort: 8096
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+          resources: {{ config.resources | to_json }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+{% for name in k8s_jellyfin_own_dirs %}
+            - name: {{ name }}
+              mountPath: {{ k8s_jellyfin_dirs[name] }}
+{% endfor %}
+            - name: tmp
+              mountPath: /tmp
+{% for volume in config.volumes %}
+            # at its host path, read-only unless read_only: false
+            - name: {{ volume.name }}
+              mountPath: {{ volume.path }}
+              readOnly: {{ volume.read_only | default(true) | bool | to_json }}
+{% endfor %}
+      volumes:
+{% for name in k8s_jellyfin_own_dirs %}
+        - name: {{ name }}
+          persistentVolumeClaim:
+            claimName: {{ name }}
+{% endfor %}
+        - name: tmp
+          emptyDir: {}
+{% for volume in config.volumes %}
+        - name: {{ volume.name }}
+          persistentVolumeClaim:
+            claimName: {{ volume.name }}
+            readOnly: {{ volume.read_only | default(true) | bool | to_json }}
+{% endfor %}

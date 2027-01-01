@@ -1,0 +1,202 @@
+---
+# ============================================================================================================
+# Jellyfin Role
+# ============================================================================================================
+# Jellyfin in its own namespace (k8s_jellyfin.namespace), with read-only media. Root makes the namespace and claims it
+# for this role (the namespace helper, k8s_namespace), reserves the host directories as PersistentVolumes (the volumes
+# helper, k8s_volumes), applies the NetworkPolicies, the claims and the Service, then the routes (the route helper,
+# k8s_route), then the Deployment. state: absent deletes the namespace. See About.md.
+
+- name: Main jellyfin deployment
+  tags:
+    - k8s-jellyfin
+    - k8s_jellyfin
+  when: run_role_k8s_jellyfin | bool
+  block:
+    - name: Set merged jellyfin configuration
+      ansible.builtin.set_fact:
+        k8s_jellyfin_config: "{{ k8s_jellyfin_defaults | combine(k8s_jellyfin, recursive=true) }}"
+
+    - name: Fail if the state is not valid
+      ansible.builtin.assert:
+        that:
+          - k8s_jellyfin_config.state in ['present', 'absent']
+        fail_msg: "k8s_jellyfin.state must be present or absent (got '{{ k8s_jellyfin_config.state }}')."
+        quiet: true
+
+    # Not checked on absent: removing jellyfin needs none of its settings
+    - name: Check the settings
+      when: k8s_jellyfin_config.state == 'present'
+      block:
+        # Without quotes a umask is a YAML number: 0027 reads as 23, which sh applies as 0023
+        - name: Fail if the umask is not an octal string
+          ansible.builtin.assert:
+            that:
+              - k8s_jellyfin_config.umask is string
+              - k8s_jellyfin_config.umask is match('^0?[0-7]{3}$')
+            fail_msg: >-
+              k8s_jellyfin.umask must be an octal number in quotes, e.g. "0002", got {{ k8s_jellyfin_config.umask }}:
+              without quotes YAML reads 0027 as the number 23.
+            quiet: true
+
+        # The pod names its volumes after the claims, next to the emptyDir tmp
+        - name: Fail if a media volume takes a reserved name
+          ansible.builtin.assert:
+            that:
+              - item.name not in ['data', 'config', 'cache', 'log', 'tmp']
+            fail_msg: >-
+              k8s_jellyfin.volumes: the name '{{ item.name }}' is reserved (data, config, cache, log: jellyfin's own
+              directories; tmp), pick another one.
+            quiet: true
+          loop: "{{ k8s_jellyfin_config.volumes }}"
+          loop_control:
+            label: "{{ item.name }}"
+
+        # The route helper checks the rest of each route. The hosts default to none: a route without one would be the
+        # cluster's catch-all, which is the front page's.
+        - name: Fail if a route is not a mapping or has no host
+          ansible.builtin.assert:
+            that:
+              - k8s_jellyfin_config.routes is sequence and k8s_jellyfin_config.routes is not string
+              - k8s_jellyfin_config.routes is not mapping
+              - k8s_jellyfin_config.routes | reject('mapping') | list | length == 0
+              - k8s_jellyfin_config.routes | rejectattr('hosts', 'defined') | list | length == 0
+              - k8s_jellyfin_config.routes | map(attribute='hosts') | reject | list | length == 0
+            fail_msg: >-
+              k8s_jellyfin.routes must be a list of routes, each with its hosts, e.g. routes: [{hosts:
+              [jellyfin.example.com]}] ([]: no address), got {{ k8s_jellyfin_config.routes | to_json }}.
+            quiet: true
+
+    # ==========================================================================================================
+    # Deploy
+    # ==========================================================================================================
+    - name: Deploy jellyfin
+      when: k8s_jellyfin_config.state == 'present'
+      module_defaults:
+        group/kubernetes.core.k8s: "{{ k8s_admin_access }}"
+      block:
+        # config, cache and log: a directory and volume of their own when set, else a subdirectory of the data directory
+        - name: Place jellyfin's directories
+          ansible.builtin.set_fact:
+            k8s_jellyfin_dirs: >-
+              {%- set ns = namespace(dirs={'data': k8s_jellyfin_config.data_dir}) -%}
+              {%- for name in ['config', 'cache', 'log'] -%}
+              {%- set ns.dirs = ns.dirs | combine({name: k8s_jellyfin_config[name ~ '_dir']
+                    or k8s_jellyfin_config.data_dir ~ '/' ~ name}) -%}
+              {%- endfor -%}
+              {{ ns.dirs }}
+            k8s_jellyfin_own_dirs: >-
+              {%- set ns = namespace(own=['data']) -%}
+              {%- for name in ['config', 'cache', 'log'] if k8s_jellyfin_config[name ~ '_dir'] -%}
+              {%- set ns.own = ns.own + [name] -%}
+              {%- endfor -%}
+              {{ ns.own }}
+
+        # State directories, the data one with the subdirectories it holds; media as they are, or as directories root
+        # creates (create: true)
+        - name: List the host directories of the namespace
+          ansible.builtin.set_fact:
+            k8s_jellyfin_volumes: >-
+              {%- set ns = namespace(volumes=[]) -%}
+              {%- for name in k8s_jellyfin_own_dirs -%}
+              {%- set ns.volumes = ns.volumes + [{'name': name, 'path': k8s_jellyfin_dirs[name],
+                    'owner': k8s_jellyfin_config.uid, 'group': k8s_jellyfin_config.gid, 'mode': '0750',
+                    'subdirs': ['config', 'cache', 'log'] | reject('in', k8s_jellyfin_own_dirs) | list
+                               if name == 'data' else []}] -%}
+              {%- endfor -%}
+              {%- for volume in k8s_jellyfin_config.volumes -%}
+              {%- set ns.volumes = ns.volumes + [{'name': volume.name, 'path': volume.path}
+                    | combine({'owner': k8s_jellyfin_config.uid, 'group': k8s_jellyfin_config.gid, 'mode': '2770',
+                               'create': true}
+                              if volume.create | default(false) | bool else {})] -%}
+              {%- endfor -%}
+              {{ ns.volumes }}
+
+        # The defaults of a route that the inventory may leave out: jellyfin has its own login, so no single sign-on
+        - name: Set the routes with their defaults
+          ansible.builtin.set_fact:
+            k8s_jellyfin_routes: >-
+              {%- set ns = namespace(routes=[]) -%}
+              {%- for route in k8s_jellyfin_config.routes -%}
+              {%-   set ns.routes = ns.routes + [{'name': 'jellyfin', 'sso': false, 'tls': 'host'} | combine(route)] -%}
+              {%- endfor -%}
+              {{ ns.routes }}
+
+        - name: The app's namespace
+          ansible.builtin.import_role:
+            name: k8s_namespace
+          vars:
+            k8s_namespace_name: "{{ k8s_jellyfin_config.namespace }}"
+            k8s_namespace_owner: jellyfin
+            k8s_namespace_pod_security: "{{ k8s_jellyfin_config.pod_security }}"
+
+        - name: Reserve the host directories of the app as PersistentVolumes
+          ansible.builtin.import_role:
+            name: k8s_volumes
+          vars:
+            k8s_volumes_namespace: "{{ k8s_jellyfin_config.namespace }}"
+            k8s_volumes_list: "{{ k8s_jellyfin_volumes }}"
+
+        # One template per resource kind, applied in the order of k8s_jellyfin_manifests: the NetworkPolicies first, so
+        # the pod never starts unisolated; the claims and the Service before the routes and the Deployment. The
+        # manifests don't set the namespace: the task does. Same apply as roles/k8s/services/samplecontent.
+        - name: Apply the jellyfin manifests
+          kubernetes.core.k8s:
+            namespace: "{{ k8s_jellyfin_config.namespace }}"
+            definition: "{{ item }}"
+            apply: true
+            server_side_apply:
+              field_manager: autobott-k8s
+              force_conflicts: true
+            wait: true
+          loop: >-
+            {{ query('ansible.builtin.template', *k8s_jellyfin_manifests)
+               | map('ansible.builtin.from_yaml_all') | map('list') | flatten(levels=1) }}
+          loop_control:
+            label: "{{ item.kind }}/{{ item.metadata.name }}"
+          vars:
+            k8s_jellyfin_manifests:
+              - netpol.yaml.j2
+              - pvc.yaml.j2
+              - service.yaml.j2
+
+        - name: Jellyfin's routes
+          ansible.builtin.import_role:
+            name: k8s_route
+          vars:
+            k8s_route_namespace: "{{ k8s_jellyfin_config.namespace }}"
+            k8s_route_owner: jellyfin
+            k8s_route_list: "{{ k8s_jellyfin_routes }}"
+
+        # wait: true waits for its pod
+        - name: Apply the jellyfin Deployment
+          kubernetes.core.k8s:
+            namespace: "{{ k8s_jellyfin_config.namespace }}"
+            definition: "{{ item }}"
+            apply: true
+            server_side_apply:
+              field_manager: autobott-k8s
+              force_conflicts: true
+            wait: true
+            # first image pulls are large
+            wait_timeout: 600
+          loop: >-
+            {{ query('ansible.builtin.template', 'deployment.yaml.j2')
+               | map('ansible.builtin.from_yaml_all') | map('list') | flatten(levels=1) }}
+          loop_control:
+            label: "{{ item.kind }}/{{ item.metadata.name }}"
+
+    # ==========================================================================================================
+    # Remove
+    # ==========================================================================================================
+    # The namespace with everything in it (jellyfin, its routes) and its PersistentVolumes; the host directories stay
+    - name: Remove jellyfin
+      when: k8s_jellyfin_config.state == 'absent'
+      block:
+        - name: Delete the app's namespace
+          ansible.builtin.import_role:
+            name: k8s_namespace
+          vars:
+            k8s_namespace_name: "{{ k8s_jellyfin_config.namespace }}"
+            k8s_namespace_owner: jellyfin
+            k8s_namespace_state: absent

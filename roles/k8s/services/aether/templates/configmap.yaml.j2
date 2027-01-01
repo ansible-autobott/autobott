@@ -1,0 +1,9 @@
+---
+# aether's configuration, mounted at /etc/aether: the secrets are not in it, they come from the Secret aether
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: aether
+data:
+  config.yaml: |
+{{ lookup('ansible.builtin.template', 'config.yaml.j2') | indent(4, first=true) }}

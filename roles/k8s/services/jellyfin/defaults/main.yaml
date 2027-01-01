@@ -1,0 +1,85 @@
+---
+# ============================================================================================================
+# Jellyfin Role Defaults
+# ============================================================================================================
+# Jellyfin media server in its own namespace, with its own login. It reads the media libraries that the *arrs and
+# Samba write: root turns the host directories into PersistentVolumes reserved for the namespace (the volumes helper,
+# k8s_volumes). Its addresses are its routes below. See About.md.
+#
+# Every variable starts with k8s_: this repo reads the same inventory as autobott, whose jellyfin role uses
+# run_role_jellyfin and jellyfin for its bare-OS install on the same hosts.
+
+# Role execution control
+run_role_k8s_jellyfin: false
+
+# User configuration override (will be merged with k8s_jellyfin_defaults)
+k8s_jellyfin: {}
+
+# Default configuration structure
+k8s_jellyfin_defaults:
+  # The namespace the app deploys into: the role makes it and claims it (the namespace helper, k8s_namespace)
+  namespace: jellyfin
+
+  # present, or absent to delete the namespace with everything in it, its routes and its PersistentVolumes. The host
+  # directories stay.
+  state: present
+
+  # Pod Security level enforced on the namespace: restricted, or baseline
+  pod_security: restricted
+
+  # The app's addresses (the route helper, k8s_route): one Ingress per route. Each route takes the fields
+  #   name               default jellyfin: the Ingress's name, and the Service its paths go to
+  #   hosts              required: the hosts it answers on, e.g. [jellyfin.example.com]
+  #   paths              default [{path: /}], each {path, service, port}
+  #   sso                default false: jellyfin has its own login. true: behind the cluster's single sign-on too
+  #   sso_except_paths   path prefixes that skip the single sign-on (only with sso), default []
+  #   https_only         default false; true: only over HTTPS
+  #   tls                default host: a certificate from the cluster's issuer for the hosts; "off" (in quotes): the
+  #                      ingress controller's default certificate
+  #   link               default true: listed on the front page
+  #   title              its name there, default Jellyfin
+  #   link_path          the path of its link there, default /
+  # sso, https_only and link are true or false without quotes. A list: the inventory writes the whole route, e.g.
+  # routes: [{hosts: [jellyfin.example.com]}]. []: no address.
+  routes:
+    - name: jellyfin
+      hosts: []
+
+  # docker.io/jellyfin/jellyfin image tag
+  version: "12.2"
+
+  # User and group jellyfin runs as. To read media that only the media group can read, set gid to it (autobott's
+  # smbmedia: 800).
+  uid: 568
+  gid: 568
+  umask: "0002"
+
+  # Jellyfin's data directory (database, metadata, plugins), mounted at the same path in the pod: the database
+  # stores absolute paths into it. Root creates it, owned by uid:gid, mode 0750.
+  data_dir: /var/lib/autobott-k8s/jellyfin
+  # Empty: <data_dir>/config, <data_dir>/cache and <data_dir>/log, inside the data directory. Set: a directory of
+  # its own, mounted at the same path (e.g. the Debian package's /etc/jellyfin, /var/cache/jellyfin,
+  # /var/log/jellyfin).
+  config_dir: ""
+  cache_dir: ""
+  log_dir: ""
+
+  # Media libraries, mounted at their host path: [{name, path, read_only: true, create: false}]. Read-only unless
+  # read_only: false: jellyfin only reads them. They must exist, unless create: true (root then creates the
+  # directory, owned by uid:gid, mode 2770).
+  volumes: []
+
+  # Namespaces whose pods may reach jellyfin's port, e.g. [servarr] for the *arrs to refresh the libraries
+  # (jellyfin.jellyfin:8096)
+  allowed_namespaces: []
+
+  # URL jellyfin announces to its clients (JELLYFIN_PublishedServerUrl), e.g. https://jellyfin.example.com.
+  # Empty: not set.
+  published_url: ""
+
+  resources:
+    requests:
+      cpu: 100m
+      memory: 512Mi
+    limits:
+      memory: 4Gi

@@ -1,0 +1,18 @@
+---
+# Web player and OpenSubsonic API. With auth.method proxy-header aether has no login of its own: the label puts it
+# behind the single sign-on (the route helper deletes any Ingress to it without).
+apiVersion: v1
+kind: Service
+metadata:
+  name: aether
+{% if k8s_aether_config.auth.method == 'proxy-header' %}
+  labels:
+    autobott-k8s/sso: required
+{% endif %}
+spec:
+  selector:
+    app.kubernetes.io/name: aether
+  ports:
+    - name: http
+      port: 8075
+      targetPort: http

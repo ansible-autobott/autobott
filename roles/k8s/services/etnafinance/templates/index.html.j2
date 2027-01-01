@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Etna Finance — not deployed yet</title>
+  <style>
+    body { margin: 0; font-family: system-ui, sans-serif; background: #f4f6f8; color: #1f2933; }
+    main { max-width: 42rem; margin: 4rem auto; padding: 2rem 2.5rem; background: #fff;
+           border-radius: 8px; box-shadow: 0 1px 4px rgba(0, 0, 0, .1); }
+    h1 { margin-top: 0; color: #0b7a3e; }
+    code { background: #eef1f4; padding: .1rem .3rem; border-radius: 3px; }
+    footer { margin-top: 2rem; font-size: .85rem; color: #616e7c; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Etna Finance</h1>
+    <p>Etna Finance is not deployed on this cluster yet: it publishes no container image so far.</p>
+    <p>This page holds its address until then. Source and releases:
+      <a href="https://github.com/andresbott/etna-finance">github.com/andresbott/etna-finance</a>.</p>
+    <p>Ansible deployed this placeholder into the <code>{{ k8s_etnafinance_config.namespace }}</code> namespace
+      (role <code>services/etnafinance</code>).</p>
+    <footer>autobott</footer>
+  </main>
+</body>
+</html>

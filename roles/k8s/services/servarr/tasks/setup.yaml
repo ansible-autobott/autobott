@@ -1,0 +1,248 @@
+---
+# ============================================================================================================
+# Post setup: connect the apps over their APIs
+# ============================================================================================================
+# Imported by tasks/main.yaml after the Deployments, with at least one step of post_setup on. Each step turns into
+# entries in an app's settings, all synced the same way below:
+# - prowlarr: every *arr in prowlarr's Applications (Settings → Apps), so prowlarr pushes its indexers to them; the
+#   entry of an app set to absent is deleted.
+# - transmission: transmission as a download client of every present *arr (Settings → Download Clients), with the
+#   RPC login.
+#
+# The API keys come from the config.xml in each app's config directory on the host, where the app writes it on its
+# first start. Ansible calls the APIs from the host, at the Services' ClusterIPs: the NetworkPolicies let in the
+# node's own traffic.
+#
+# An entry is matched by name (Sonarr in prowlarr, Transmission in an *arr). A missing one is added. One is updated
+# when a setting it compares differs, or when the app's connection test fails: the apps return passwords and API keys
+# masked (******), so a changed secret only shows up in the test, which checks the entry with the stored one. The
+# other settings of an entry (sync level, categories, priority, tags) are set on creation only: a change in the UI
+# stays. Entries under other names stay.
+
+# The API version of each app: sonarr's and its forks' v3, the others' v1
+- name: Set the APIs of the apps
+  ansible.builtin.set_fact:
+    k8s_servarr_api_versions:
+      sonarr: v3
+      radarr: v3
+      whisparr: v3
+      lidarr: v1
+      prowlarr: v1
+
+- name: Read the API keys of the apps
+  ansible.builtin.slurp:
+    src: "{{ (k8s_servarr_config.apps[item].config_dir or k8s_servarr_config.data_dir ~ '/' ~ item) ~ '/config.xml' }}"
+  loop: "{{ k8s_servarr_present }}"
+  register: k8s_servarr_config_xml
+  no_log: true
+
+- name: Set the API keys of the apps
+  ansible.builtin.set_fact:
+    k8s_servarr_api_keys: >-
+      {%- set ns = namespace(keys={}) -%}
+      {%- for result in k8s_servarr_config_xml.results -%}
+      {%-   set key = result.content | b64decode | regex_search('<ApiKey>\\s*([^<\\s]+)\\s*</ApiKey>', '\\1') -%}
+      {%-   set ns.keys = ns.keys | combine({result.item: key | first if key else ''}) -%}
+      {%- endfor -%}
+      {{ ns.keys }}
+  no_log: true
+
+- name: Fail if an app has no API key
+  ansible.builtin.assert:
+    that:
+      - k8s_servarr_api_keys[item] | length > 0
+    fail_msg: >-
+      No <ApiKey> in {{ item }}'s config.xml: the app writes it on its first start.
+    quiet: true
+  loop: "{{ k8s_servarr_present }}"
+
+- name: Find the Services of the apps
+  kubernetes.core.k8s_info:
+    namespace: "{{ k8s_servarr_config.namespace }}"
+    api_version: v1
+    kind: Service
+  register: k8s_servarr_services
+
+- name: Set the API addresses of the apps
+  ansible.builtin.set_fact:
+    k8s_servarr_apis: >-
+      {%- set ns = namespace(apis={}) -%}
+      {%- for service in k8s_servarr_services.resources if service.metadata.name in k8s_servarr_present -%}
+      {%-   set app = service.metadata.name -%}
+      {%-   set ns.apis = ns.apis | combine({app: 'http://' ~ service.spec.clusterIP ~ ':'
+              ~ k8s_servarr_config.apps[app].port ~ '/api/' ~ k8s_servarr_api_versions[app]}) -%}
+      {%- endfor -%}
+      {{ ns.apis }}
+
+# ------------------------------------------------------------------------------------------------------------
+# The entries of each step. An entry:
+#   app             the app it is about, for the logs
+#   target          the app whose API holds it
+#   path            applications (prowlarr) or downloadclient
+#   name            matched by name; implementation: the kind, from the API's schema
+#   state           present, or absent to delete it if it still has the compared settings
+#   want            the settings it must have (field name: value)
+#   compare         those compared with the entry as read; the others (secrets, read back masked) go by the test
+#   create          top-level settings on creation
+#   force_save      save without the app's connection check (the other side may not run yet)
+# ------------------------------------------------------------------------------------------------------------
+- name: Set the entries of prowlarr's Applications
+  ansible.builtin.set_fact:
+    k8s_servarr_entries_prowlarr: >-
+      {%- set ns = namespace(entries=[]) -%}
+      {%- set prowlarr_url = 'http://prowlarr.' ~ k8s_servarr_config.namespace ~ ':'
+            ~ k8s_servarr_config.apps.prowlarr.port -%}
+      {%- for app in k8s_servarr_config.apps.keys() if app != 'prowlarr' -%}
+      {%-   set base_url = 'http://' ~ app ~ '.' ~ k8s_servarr_config.namespace ~ ':'
+              ~ k8s_servarr_config.apps[app].port -%}
+      {%-   set present = app in k8s_servarr_present -%}
+      {%-   set ns.entries = ns.entries + [{
+              'app': app, 'target': 'prowlarr', 'path': 'applications',
+              'name': app | capitalize, 'implementation': app | capitalize,
+              'state': 'present' if present else 'absent',
+              'want': {'prowlarrUrl': prowlarr_url, 'baseUrl': base_url}
+                      | combine({'apiKey': k8s_servarr_api_keys[app]} if present else {}),
+              'compare': ['prowlarrUrl', 'baseUrl'],
+              'create': {'syncLevel': 'fullSync'},
+              'force_save': false}] -%}
+      {%- endfor -%}
+      {{ ns.entries if k8s_servarr_config.post_setup.prowlarr.enabled | bool
+                       and 'prowlarr' in k8s_servarr_present else [] }}
+  no_log: true
+
+- name: Set the entries of transmission as a download client
+  ansible.builtin.set_fact:
+    k8s_servarr_entries_transmission: >-
+      {%- set settings = k8s_servarr_config.post_setup.transmission -%}
+      {%- set ns = namespace(entries=[]) -%}
+      {%- for app in k8s_servarr_present if app != 'prowlarr' -%}
+      {%-   set ns.entries = ns.entries + [{
+              'app': app, 'target': app, 'path': 'downloadclient',
+              'name': 'Transmission', 'implementation': 'Transmission', 'state': 'present',
+              'want': {'host': settings.host, 'port': settings.port | int, 'urlBase': settings.url_base,
+                       'username': settings.username, 'password': settings.password},
+              'compare': ['host', 'port', 'urlBase', 'username'],
+              'create': {'enable': true},
+              'force_save': true}] -%}
+      {%- endfor -%}
+      {{ ns.entries if settings.enabled | bool else [] }}
+  no_log: true
+
+- name: Set the entries to sync
+  ansible.builtin.set_fact:
+    k8s_servarr_entries: "{{ k8s_servarr_entries_prowlarr + k8s_servarr_entries_transmission }}"
+  no_log: true
+
+# ------------------------------------------------------------------------------------------------------------
+# Sync the entries
+# ------------------------------------------------------------------------------------------------------------
+- name: Read the entries and their schema
+  ansible.builtin.uri:
+    url: "{{ k8s_servarr_apis[item.0.target] }}/{{ item.0.path }}{{ item.1 }}"
+    headers:
+      X-Api-Key: "{{ k8s_servarr_api_keys[item.0.target] }}"
+    return_content: true
+  loop: "{{ k8s_servarr_entries | product(['', '/schema']) | list }}"
+  register: k8s_servarr_entries_read
+  no_log: true
+
+# For each entry: the entry as the app has it (none when missing), and the schema of its kind
+- name: Match the entries
+  ansible.builtin.set_fact:
+    k8s_servarr_entries_current: >-
+      {%- set ns = namespace(list=[]) -%}
+      {%- for entry in k8s_servarr_entries -%}
+      {%-   set have = k8s_servarr_entries_read.results[loop.index0 * 2].json
+                       | selectattr('name', 'equalto', entry.name) | list -%}
+      {%-   set schema = k8s_servarr_entries_read.results[loop.index0 * 2 + 1].json
+                         | selectattr('implementation', 'equalto', entry.implementation) | list -%}
+      {%-   set ns.list = ns.list + [{'have': have | first if have else none,
+                                      'schema': schema | first if schema else none}] -%}
+      {%- endfor -%}
+      {{ ns.list }}
+  no_log: true
+
+- name: Fail if an app doesn't know the kind of an entry
+  ansible.builtin.assert:
+    that:
+      - k8s_servarr_entries_current[index].schema is not none
+    fail_msg: >-
+      {{ item.target }} has no {{ item.implementation }} in its {{ item.path }} schema.
+    quiet: true
+  loop: "{{ k8s_servarr_entries }}"
+  loop_control:
+    index_var: index
+    label: "{{ item.target }}: {{ item.name }}"
+  when: item.state == 'present'
+
+# The entry as read, with its secrets masked: the app tests it with the ones it stores. 400: the test failed.
+- name: Test the entries
+  ansible.builtin.uri:
+    url: "{{ k8s_servarr_apis[item.target] }}/{{ item.path }}/test"
+    method: POST
+    headers:
+      X-Api-Key: "{{ k8s_servarr_api_keys[item.target] }}"
+    body_format: json
+    body: "{{ k8s_servarr_entries_current[index].have }}"
+    status_code: [200, 400]
+  changed_when: false
+  loop: "{{ k8s_servarr_entries }}"
+  loop_control:
+    index_var: index
+  when:
+    - item.state == 'present'
+    - k8s_servarr_entries_current[index].have is not none
+  register: k8s_servarr_entries_test
+  no_log: true
+
+# One action per entry: POST a missing one, PUT one that differs or whose test failed, DELETE an absent one that
+# still has the compared settings
+- name: Plan the changes to the entries
+  ansible.builtin.set_fact:
+    k8s_servarr_entries_actions: >-
+      {%- set ns = namespace(actions=[]) -%}
+      {%- for entry in k8s_servarr_entries -%}
+      {%-   set have = k8s_servarr_entries_current[loop.index0].have -%}
+      {%-   set test = k8s_servarr_entries_test.results[loop.index0] -%}
+      {%-   set fields = namespace(list=[], values={}) -%}
+      {%-   for field in (have or k8s_servarr_entries_current[loop.index0].schema or {'fields': []}).fields -%}
+      {%-     set fields.values = fields.values | combine({field.name: field.value | default(none)}) -%}
+      {%-     set fields.list = fields.list + [field | combine({'value': entry.want[field.name]}
+                                               if field.name in entry.want else {})] -%}
+      {%-   endfor -%}
+      {%-   set differs = namespace(value=false) -%}
+      {%-   for name in entry.compare if fields.values[name] | default(none) != entry.want[name] -%}
+      {%-     set differs.value = true -%}
+      {%-   endfor -%}
+      {%-   set query = '?forceSave=true' if entry.force_save else '' -%}
+      {%-   set base = {'app': entry.app, 'target': entry.target, 'name': entry.name} -%}
+      {%-   if entry.state == 'present' and have is none -%}
+      {%-     set body = k8s_servarr_entries_current[loop.index0].schema
+                | combine(entry.create, {'name': entry.name, 'tags': [], 'fields': fields.list}) -%}
+      {%-     set ns.actions = ns.actions + [base | combine({'method': 'POST',
+                'path': entry.path ~ query, 'body': body})] -%}
+      {%-   elif entry.state == 'present' and (differs.value or test.status | default(200) != 200) -%}
+      {%-     set ns.actions = ns.actions + [base | combine({'method': 'PUT',
+                'path': entry.path ~ '/' ~ have.id ~ query, 'body': have | combine({'fields': fields.list})})] -%}
+      {%-   elif entry.state == 'absent' and have is not none and not differs.value -%}
+      {%-     set ns.actions = ns.actions + [base | combine({'method': 'DELETE',
+                'path': entry.path ~ '/' ~ have.id, 'body': none})] -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {{ ns.actions }}
+  no_log: true
+
+- name: Apply the changes to the entries
+  ansible.builtin.uri:
+    url: "{{ k8s_servarr_apis[item.target] }}/{{ item.path }}"
+    method: "{{ item.method }}"
+    headers:
+      X-Api-Key: "{{ k8s_servarr_api_keys[item.target] }}"
+    body_format: json
+    body: "{{ item.body if item.body is not none else omit }}"
+    status_code: [200, 201, 202]
+  changed_when: true
+  loop: "{{ k8s_servarr_entries_actions }}"
+  loop_control:
+    label: "{{ item.method }} {{ item.target }}: {{ item.name }} ({{ item.app }})"
+  no_log: true

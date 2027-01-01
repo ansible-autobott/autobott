@@ -1,0 +1,177 @@
+---
+# ============================================================================================================
+# Servarr Role Defaults
+# ============================================================================================================
+# The *arr apps (sonarr, radarr, lidarr, whisparr, prowlarr) together in one namespace, each switched on with its
+# own state. Their config stays in host directories, and they share the media and download directories with the
+# transmission, the media roles and Samba through Unix permissions: root turns these directories into PersistentVolumes
+# reserved for the namespace (the volumes helper, k8s_volumes). They have no login of their own: their Services
+# are labelled autobott-k8s/sso: required, and the route helper (k8s_route) only routes them behind the cluster's
+# single sign-on. Each app's address is its route below. See About.md.
+#
+# Every variable starts with k8s_: this repo reads the same inventory as autobott, whose servarr roles use
+# run_role_<app> and <app> for their bare-OS installs on the same hosts.
+
+# Role execution control
+run_role_k8s_servarr: false
+
+# User configuration override (will be merged with k8s_servarr_defaults)
+k8s_servarr: {}
+
+# Default configuration structure
+k8s_servarr_defaults:
+  # The namespace of all the apps: the role makes it and claims it (the namespace helper, k8s_namespace)
+  namespace: servarr
+
+  # present, or absent to delete the namespace with every app in it, their routes and their PersistentVolumes. The host
+  # directories stay. One app alone goes with its own state (apps.<app>.state).
+  state: present
+
+  # Pod Security level enforced on the namespace: restricted, or baseline
+  pod_security: restricted
+
+  # The domain of one wildcard certificate for the apps, e.g. example.com: *.example.com, from the cluster's issuer.
+  # Set, the routes default to tls: wildcard, and each host must be one label below it (sonarr.example.com). "": none,
+  # the routes default to tls: host (a certificate per route).
+  tls_wildcard: ""
+
+  # Each present app gets one route (the route helper, k8s_route), named after the app, from apps.<app>.route:
+  #   hosts              required: the hosts it answers on, e.g. [sonarr.example.com]
+  #   paths              default [{path: /}], to the app's Service
+  #   sso                default true: the apps have no login of their own, and the route helper refuses a route to
+  #                      them without it
+  #   sso_except_paths   path prefixes that skip the single sign-on, default []. E.g. [/api]: the tools that call the
+  #                      app's API with its API key, which is then all that protects it
+  #   https_only         default false; true: only over HTTPS
+  #   tls                default wildcard with tls_wildcard, else host; "off" (in quotes): the ingress controller's
+  #                      default certificate
+  #   link               default true: listed on the front page
+  #   title              its name there, default the app's name, capitalized
+  #   link_path          the path of its link there, default /
+  # sso, https_only and link are true or false without quotes.
+
+  # Each app keeps its config in <data_dir>/<app>, unless it sets config_dir. Root creates that directory, owned by
+  # the app's uid:gid, mode 0750.
+  data_dir: /var/lib/autobott-k8s/servarr
+
+  # User and group the apps run as, and the umask of the files they write. To share files with Samba and the other
+  # apps, set gid to the media group (autobott's smbmedia: 800). Each app can override them.
+  uid: 568
+  gid: 568
+  umask: "0002"
+
+  # Host directories shared by the apps that list them (media libraries, downloads), mounted at their host path:
+  #   - name: media             claim name (a DNS label), listed in the volumes of the apps
+  #     path: /srv/media        absolute host directory
+  #     read_only: false        mount it read-only
+  #     create: false           true: root creates it when it is missing, owned by uid:gid with mode 2770
+  #                             (setgid). Otherwise it must exist. An existing directory is never changed.
+  volumes: []
+
+  # After the Deployments, the role connects the present apps over their APIs, with the API keys it reads from their
+  # config.xml. An entry is matched by name: a missing one is added, one that differs is updated. Skipped in check
+  # mode. See About.md.
+  post_setup:
+    # With prowlarr present: every present *arr in prowlarr's Applications (Settings → Apps, named Sonarr, ...), so
+    # prowlarr pushes its indexers to them. An absent app's entry is deleted. false: prowlarr's Applications stay
+    # as they are.
+    prowlarr:
+      enabled: true
+    # Transmission as a download client (named Transmission) of every present *arr but prowlarr, with the RPC login.
+    # The *arrs' pods carry the label autobott-k8s/transmission-client, which lets them reach transmission's RPC.
+    transmission:
+      enabled: false
+      # transmission's Service: <service>.<namespace>
+      host: transmission.transmission
+      port: 9091
+      url_base: /transmission/
+      # transmission's RPC login (k8s_transmission.rpc). The password is required with enabled: set it in the
+      # inventory secrets, from the same secret as k8s_transmission.rpc.password.
+      username: transmission
+      password: ""
+
+  apps:
+    sonarr:
+      # present or absent: absent deletes the app, its config directory stays on the host
+      state: absent
+      # ghcr.io/home-operations/sonarr: the last v4 build. v5 is a pre-release whose database upgrade is one way.
+      version: 4.0.20.3012
+      port: 8989
+      # Empty: <data_dir>/sonarr
+      config_dir: ""
+      # Names of the shared volumes the app mounts
+      volumes: []
+      # Its address: hosts required, the other fields above
+      route:
+        hosts: []
+      resources:
+        requests:
+          cpu: 10m
+          memory: 128Mi
+        limits:
+          memory: 1Gi
+
+    # Same settings as sonarr
+    radarr:
+      state: absent
+      # ghcr.io/home-operations/radarr: upstream's stable release
+      version: 6.4.4.10685
+      port: 7878
+      config_dir: ""
+      volumes: []
+      route:
+        hosts: []
+      resources:
+        requests:
+          cpu: 10m
+          memory: 128Mi
+        limits:
+          memory: 1Gi
+
+    lidarr:
+      state: absent
+      # ghcr.io/home-operations/lidarr: develop channel, the image has no stable builds
+      version: 3.1.6.5078
+      port: 8686
+      config_dir: ""
+      volumes: []
+      route:
+        hosts: []
+      resources:
+        requests:
+          cpu: 10m
+          memory: 128Mi
+        limits:
+          memory: 1Gi
+
+    whisparr:
+      state: absent
+      # ghcr.io/home-operations/whisparr: nightly channel, as in autobott
+      version: 2.0.0.2151
+      port: 6969
+      config_dir: ""
+      volumes: []
+      route:
+        hosts: []
+      resources:
+        requests:
+          cpu: 10m
+          memory: 128Mi
+        limits:
+          memory: 1Gi
+
+    prowlarr:
+      state: absent
+      # ghcr.io/home-operations/prowlarr: upstream's stable release
+      version: 2.6.5.5623
+      port: 9696
+      config_dir: ""
+      volumes: []
+      route:
+        hosts: []
+      resources:
+        requests:
+          cpu: 10m
+          memory: 128Mi
+        limits:
+          memory: 1Gi

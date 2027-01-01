@@ -1,0 +1,41 @@
+---
+# Web UI, mobile apps and API: the routes go here
+apiVersion: v1
+kind: Service
+metadata:
+  name: immich
+spec:
+  selector:
+    app.kubernetes.io/name: server
+  ports:
+    - name: http
+      port: 2283
+      targetPort: http
+{% if k8s_immich_config.machine_learning %}
+---
+# The server's calls to the machine learning: http://machine-learning:3003
+apiVersion: v1
+kind: Service
+metadata:
+  name: machine-learning
+spec:
+  selector:
+    app.kubernetes.io/name: machine-learning
+  ports:
+    - name: http
+      port: 3003
+      targetPort: http
+{% endif %}
+---
+# The server's job queues: valkey:6379
+apiVersion: v1
+kind: Service
+metadata:
+  name: valkey
+spec:
+  selector:
+    app.kubernetes.io/name: valkey
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: redis

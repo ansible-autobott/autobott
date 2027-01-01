@@ -1,0 +1,185 @@
+---
+# ============================================================================================================
+# Sample Content Role
+# ============================================================================================================
+# The cluster's front page: nginx serving a static page from a ConfigMap, behind a ClusterIP Service, with links to
+# the apps (show_services: the Ingresses of the cluster labelled autobott-k8s/link). It runs in its own namespace
+# (k8s_samplecontent.namespace). Root makes the namespace and claims it for this role (the namespace helper,
+# k8s_namespace), finds the links, applies the NetworkPolicy, the ConfigMap and the Service, then the route (the route
+# helper, k8s_route), then the Deployment. state: absent deletes the namespace. See About.md.
+#
+# The template for new app roles: copy this file's shape. An app with host directories reserves them as volumes after
+# the namespace, with the volumes helper (k8s_volumes; see the comment below, or roles/k8s/services/jellyfin). An app with
+# a database on the shared PostgreSQL imports the PostgreSQL helper (k8s_postgres) after that (see
+# roles/k8s/foundation/zitadel), one on the shared MariaDB the MariaDB helper (k8s_mariadb).
+
+- name: Main sample content deployment
+  tags:
+    - k8s-samplecontent
+    - k8s_samplecontent
+  when: run_role_k8s_samplecontent | bool
+  block:
+    - name: Set merged sample content configuration
+      ansible.builtin.set_fact:
+        k8s_samplecontent_config: "{{ k8s_samplecontent_defaults | combine(k8s_samplecontent, recursive=true) }}"
+
+    # The route helper checks the rest of each route
+    - name: Fail if the state or the routes are not valid
+      ansible.builtin.assert:
+        that:
+          - k8s_samplecontent_config.state in ['present', 'absent']
+          - k8s_samplecontent_config.routes is sequence and k8s_samplecontent_config.routes is not string
+          - k8s_samplecontent_config.routes is not mapping
+          - k8s_samplecontent_config.routes | reject('mapping') | list | length == 0
+        fail_msg: >-
+          k8s_samplecontent.state must be present or absent (got '{{ k8s_samplecontent_config.state }}'), and
+          k8s_samplecontent.routes a list of routes, e.g. [{hosts: [example.com]}] (got
+          {{ k8s_samplecontent_config.routes | to_json }}).
+        quiet: true
+
+    # ==========================================================================================================
+    # Deploy
+    # ==========================================================================================================
+    - name: Deploy sample content
+      when: k8s_samplecontent_config.state == 'present'
+      module_defaults:
+        group/kubernetes.core.k8s: "{{ k8s_admin_access }}"
+      block:
+        # The defaults of a route that the inventory may leave out: the catch-all, not listed on the page itself, with
+        # a certificate once it has a host (the catch-all has none to certify)
+        - name: Set the routes with their defaults
+          ansible.builtin.set_fact:
+            k8s_samplecontent_routes: >-
+              {%- set ns = namespace(routes=[]) -%}
+              {%- for route in k8s_samplecontent_config.routes -%}
+              {%-   set filled = {'name': 'samplecontent', 'hosts': [], 'link': false} | combine(route) -%}
+              {%-   set ns.routes = ns.routes + [{'tls': 'host' if filled.hosts else 'off'} | combine(filled)] -%}
+              {%- endfor -%}
+              {{ ns.routes }}
+
+        - name: The page's namespace
+          ansible.builtin.import_role:
+            name: k8s_namespace
+          vars:
+            k8s_namespace_name: "{{ k8s_samplecontent_config.namespace }}"
+            k8s_namespace_owner: samplecontent
+            k8s_namespace_pod_security: "{{ k8s_samplecontent_config.pod_security }}"
+
+        # The page has no host directories. An app with some reserves them here, after its namespace:
+        #
+        # - name: Host directories of the app as PersistentVolumes
+        #   ansible.builtin.import_role:
+        #     name: k8s_volumes
+        #   vars:
+        #     k8s_volumes_namespace: "{{ k8s_myapp_config.namespace }}"
+        #     k8s_volumes_list:
+        #       - name: config
+        #         path: "{{ k8s_myapp_config.config_dir }}"
+        #         owner: "{{ k8s_myapp_config.uid }}"
+        #         group: "{{ k8s_myapp_config.gid }}"
+        #         mode: "0750"
+        #
+        # and its claims bind them: volumeName: <namespace>-<name> (see roles/k8s/services/jellyfin/templates/pvc.yaml.j2).
+
+        # The apps are the routes of the cluster with link: true: the route helper labels their Ingresses
+        # autobott-k8s/link=true and writes the title, host, path and sso of the link in their annotations. Read from
+        # the cluster, in every namespace, so this role reads no other role's settings: it lists the routes applied
+        # before it runs (it runs last in the play). A route without a host is never labelled.
+        - name: Find the apps' routes
+          when: k8s_samplecontent_config.show_services | bool
+          kubernetes.core.k8s_info:
+            api_version: networking.k8s.io/v1
+            kind: Ingress
+            label_selectors:
+              - autobott-k8s/link=true
+          register: k8s_samplecontent_ingresses
+
+        - name: List the apps the page links to
+          vars:
+            # the port of the links, left out on HTTPS's own
+            k8s_samplecontent_port: >-
+              {{ '' if k8s_samplecontent_config.https_port | int == 443
+                 else ':' ~ k8s_samplecontent_config.https_port }}
+          ansible.builtin.set_fact:
+            k8s_samplecontent_services: >-
+              {%- set ns = namespace(services=[]) -%}
+              {%- for ingress in k8s_samplecontent_ingresses.resources | default([]) -%}
+              {%-   set link = ingress.metadata.annotations | default({}, true) -%}
+              {%-   set host = link['autobott-k8s/link-host'] | default('') -%}
+              {%-   if host -%}
+              {%-     set path = link['autobott-k8s/link-path'] | default('/') -%}
+              {%-     set ns.services = ns.services + [{
+                        'name': link['autobott-k8s/link-title'] | default(ingress.metadata.name, true),
+                        'url': 'https://' ~ host ~ k8s_samplecontent_port ~ path,
+                        'sso': link['autobott-k8s/link-sso'] | default('false') == 'true'}] -%}
+              {%-   endif -%}
+              {%- endfor -%}
+              {{ ns.services | sort(attribute='name') }}
+
+        # One template per resource kind, applied in the order of k8s_samplecontent_manifests: the NetworkPolicy first,
+        # so the pod never starts unisolated; the ConfigMap (the page, with the links found above) before the
+        # Deployment that mounts it, and the Service before the route that names it. The manifests don't set the
+        # namespace: the task does.
+        # One resource per loop item, so the output shows which resources changed and --diff shows their diffs.
+        # Rendered with the template lookup: the module's own template option triggers an ansible-core 2.23
+        # deprecation warning in kubernetes.core (6.6.0 too).
+        # Server-side apply as autobott-k8s: fields removed from a template are removed from the cluster too,
+        # and changes made by hand (e.g. kubectl edit) are taken back.
+        - name: Apply the sample content manifests
+          kubernetes.core.k8s:
+            namespace: "{{ k8s_samplecontent_config.namespace }}"
+            definition: "{{ item }}"
+            apply: true
+            server_side_apply:
+              field_manager: autobott-k8s
+              force_conflicts: true
+            wait: true
+          loop: >-
+            {{ query('ansible.builtin.template', *k8s_samplecontent_manifests)
+               | map('ansible.builtin.from_yaml_all') | map('list') | flatten(levels=1) }}
+          loop_control:
+            label: "{{ item.kind }}/{{ item.metadata.name }}"
+          vars:
+            k8s_samplecontent_manifests:
+              - netpol.yaml.j2
+              - configmap.yaml.j2
+              - service.yaml.j2
+
+        - name: The page's route
+          ansible.builtin.import_role:
+            name: k8s_route
+          vars:
+            k8s_route_namespace: "{{ k8s_samplecontent_config.namespace }}"
+            k8s_route_owner: samplecontent
+            k8s_route_list: "{{ k8s_samplecontent_routes }}"
+
+        # wait: true waits for its pod
+        - name: Apply the sample content Deployment
+          kubernetes.core.k8s:
+            namespace: "{{ k8s_samplecontent_config.namespace }}"
+            definition: "{{ item }}"
+            apply: true
+            server_side_apply:
+              field_manager: autobott-k8s
+              force_conflicts: true
+            wait: true
+          loop: >-
+            {{ query('ansible.builtin.template', 'deployment.yaml.j2')
+               | map('ansible.builtin.from_yaml_all') | map('list') | flatten(levels=1) }}
+          loop_control:
+            label: "{{ item.kind }}/{{ item.metadata.name }}"
+
+    # ==========================================================================================================
+    # Remove
+    # ==========================================================================================================
+    # The namespace with everything in it, its route too
+    - name: Remove sample content
+      when: k8s_samplecontent_config.state == 'absent'
+      block:
+        - name: Delete the page's namespace
+          ansible.builtin.import_role:
+            name: k8s_namespace
+          vars:
+            k8s_namespace_name: "{{ k8s_samplecontent_config.namespace }}"
+            k8s_namespace_owner: samplecontent
+            k8s_namespace_state: absent

@@ -1,0 +1,121 @@
+---
+# ============================================================================================================
+# Aether Role Defaults
+# ============================================================================================================
+# Aether music server (https://github.com/aether-music-player/aether-server): a web player and an OpenSubsonic API, in
+# its own namespace. It keeps its database (SQLite), artwork cache and task logs in a host directory, and reads the
+# music libraries from host directories: root turns both into PersistentVolumes reserved for the namespace (the volumes
+# helper, k8s_volumes). Its addresses are its routes below. See About.md.
+#
+# Every variable starts with k8s_: this repo reads the same inventory as autobott, whose aether role uses
+# run_role_aether and aether for its bare-OS install on the same hosts.
+
+# Role execution control
+run_role_k8s_aether: false
+
+# User configuration override (will be merged with k8s_aether_defaults)
+k8s_aether: {}
+
+# Default configuration structure
+k8s_aether_defaults:
+  # The namespace the app deploys into: the role makes it and claims it (the namespace helper, k8s_namespace)
+  namespace: aether
+
+  # present, or absent to delete the namespace with everything in it, its routes and its PersistentVolumes. The host
+  # directories stay.
+  state: present
+
+  # Pod Security level enforced on the namespace: restricted, or baseline
+  pod_security: restricted
+
+  # The app's addresses (the route helper, k8s_route): one Ingress per route. Each route takes the fields
+  #   name               default aether: the Ingress's name, and the Service its paths go to
+  #   hosts              required: the hosts it answers on, e.g. [music.example.com]
+  #   paths              default [{path: /}], each {path, service, port}
+  #   sso                default: false with auth.method native (aether's own login), true with proxy-header
+  #   sso_except_paths   default: [] with native, [/rest] with proxy-header (the Subsonic clients sign in with their
+  #                      API key there)
+  #   https_only         default false; true: only over HTTPS
+  #   tls                default host: a certificate from the cluster's issuer for the hosts; "off" (in quotes): the
+  #                      ingress controller's default certificate
+  #   link               default true: listed on the front page
+  #   title              its name there, default Aether
+  #   link_path          the path of its link there, default /
+  # sso, https_only and link are true or false without quotes. A list: the inventory writes the whole route, e.g.
+  # routes: [{hosts: [music.example.com]}]. []: no address.
+  routes:
+    - name: aether
+      hosts: []
+
+  # ghcr.io/aether-music-player/aether-server image tag
+  version: 0.14.1
+
+  # Where aether keeps its data. Only sqlite: aether has no PostgreSQL driver yet, so postgres fails the run (see
+  # About.md, "Database").
+  database: sqlite
+
+  # User and group aether runs as: the image's aether user. To read media that only the media group can read, add it
+  # to extra_groups (autobott's smbmedia: 800), or set gid to it.
+  uid: 1000
+  gid: 1000
+  # Supplementary groups of the pod (numeric gids), e.g. [800]
+  extra_groups: []
+  # umask of the files aether writes (tags and covers in the scan folders), in quotes, e.g. "0007". Empty: the image's.
+  umask: ""
+
+  # Aether's data directory (SQLite database, artwork cache, task logs), mounted at /var/lib/aether. Root creates it,
+  # owned by uid:gid, mode 0750.
+  data_dir: /var/lib/autobott-k8s/aether
+
+  # Music libraries, mounted at their host path: [{name, path, read_only: true, create: false}]. Read-only unless
+  # read_only: false (the metadata editor writes tags, covers and artist images back into the scan folders). They must
+  # exist, unless create: true (root then creates the directory, owned by uid:gid, mode 2770).
+  volumes: []
+
+  # The directories aether scans for music, by their host path: each lies in one of the volumes above. Only name and
+  # path are required; optional: exclude_patterns (Go regexes, e.g. ['^@eaDir$']) and follow_symlinks (default true).
+  # Removing an entry removes its tracks at the next scan, with their stars, playlist entries and play history.
+  # E.g. [{name: Music, path: /srv/media/music}]
+  scan_folders: []
+
+  # Authentication: native (users in aether's database, its own login form) or proxy-header (the identity comes from
+  # the cluster's single sign-on, in the headers below). none is refused: in a pod aether listens on every interface,
+  # and it refuses none there.
+  auth:
+    method: native
+    # native only: the first admin, seeded only while the user store is empty. The password (plaintext or a bcrypt
+    # hash from `aether user hash`) goes in the inventory secrets: k8s_aether.auth.admin_bootstrap.password.
+    admin_bootstrap:
+      user: admin
+      password: ""
+    # proxy-header only. Defaults match Authelia.
+    proxy_header:
+      user_header: Remote-User
+      groups_header: Remote-Groups
+      # Members of this group (per the groups header) get the admin role
+      admin_group: aether-admin
+      # CIDRs or IPs allowed to assert the identity headers. Empty: any peer that reaches aether, which the
+      # NetworkPolicy limits to the ingress controller (About.md, "Authentication").
+      trusted_proxies: []
+
+  # Log level: debug, info, warn or error
+  log_level: info
+
+  taskrunner:
+    parallelism: 2
+    queue_size: 20
+    history_size: 50
+    # 0: derived from the CPU count
+    tag_read_workers: 0
+
+  # Artist image providers: at least one key turns artist image fetching on. In the inventory secrets.
+  artist_images:
+    fanart_api_key: ""
+    theaudiodb_api_key: ""
+
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 1Gi

@@ -1,0 +1,256 @@
+---
+# ============================================================================================================
+# Aether Role
+# ============================================================================================================
+# Aether in its own namespace (k8s_aether.namespace), with its SQLite database in a host directory and the music
+# libraries mounted at their host paths. Root makes the namespace and claims it for this role (the namespace helper,
+# k8s_namespace), reserves the host directories as PersistentVolumes (the volumes helper, k8s_volumes), applies the
+# NetworkPolicy, the ConfigMap, the Secret, the claims and the Service, then the routes (the route helper, k8s_route),
+# then the Deployment. state: absent deletes the namespace. See About.md.
+
+- name: Main aether deployment
+  tags:
+    - k8s-aether
+    - k8s_aether
+  when: run_role_k8s_aether | bool
+  block:
+    # no_log: from -v on, the result would print the admin's password and the API keys
+    - name: Set merged aether configuration
+      ansible.builtin.set_fact:
+        k8s_aether_config: "{{ k8s_aether_defaults | combine(k8s_aether, recursive=true) }}"
+      no_log: true
+
+    - name: Fail if the state is not valid
+      ansible.builtin.assert:
+        that:
+          - k8s_aether_config.state in ['present', 'absent']
+        fail_msg: "k8s_aether.state must be present or absent (got '{{ k8s_aether_config.state }}')."
+        quiet: true
+
+    # Not checked on absent: removing aether needs none of its settings
+    - name: Check the settings
+      when: k8s_aether_config.state == 'present'
+      block:
+        # aether's only storage is SQLite (gorm with the glebarez/sqlite driver): it has no setting for another
+        # database, so the role can't put it on the shared PostgreSQL
+        - name: Fail if the database is not sqlite
+          ansible.builtin.assert:
+            that:
+              - k8s_aether_config.database == 'sqlite'
+            fail_msg: >-
+              k8s_aether.database: aether supports only sqlite (got '{{ k8s_aether_config.database }}'). It has no
+              PostgreSQL driver yet, so it can't use the shared PostgreSQL: see roles/k8s/services/aether/About.md
+              ("Database").
+            quiet: true
+
+        # In a pod aether listens on every interface, and refuses auth method none there
+        - name: Fail if the auth method is not native or proxy-header
+          ansible.builtin.assert:
+            that:
+              - k8s_aether_config.auth.method in ['native', 'proxy-header']
+            fail_msg: >-
+              k8s_aether.auth.method must be native or proxy-header (got '{{ k8s_aether_config.auth.method }}'):
+              aether refuses none on the wildcard address a pod listens on.
+            quiet: true
+
+        # The admin is seeded only while the user store is empty: without a password the first start has no admin.
+        # The message never shows the password.
+        - name: Fail if native auth has no first admin
+          when: k8s_aether_config.auth.method == 'native'
+          ansible.builtin.assert:
+            that:
+              - k8s_aether_config.auth.admin_bootstrap.user | default('', true) | string | length > 0
+              - k8s_aether_config.auth.admin_bootstrap.password | default('', true) | string | length > 0
+            fail_msg: >-
+              Set aether's first admin: a user (k8s_aether.auth.admin_bootstrap.user) and, in the inventory secrets,
+              its password (k8s_aether.auth.admin_bootstrap.password, plaintext or a bcrypt hash).
+            quiet: true
+
+        # Without quotes a umask is a YAML number: 0027 reads as 23, which sh applies as 0023
+        - name: Fail if the umask is not empty or an octal string
+          ansible.builtin.assert:
+            that:
+              - k8s_aether_config.umask is string
+              - k8s_aether_config.umask == '' or k8s_aether_config.umask is match('^0?[0-7]{3}$')
+            fail_msg: >-
+              k8s_aether.umask must be empty or an octal number in quotes, e.g. "0007", got
+              {{ k8s_aether_config.umask }}: without quotes YAML reads 0027 as the number 23.
+            quiet: true
+
+        # The pod names its volumes after the claims, next to its own ones
+        - name: Fail if a music volume takes a reserved name
+          ansible.builtin.assert:
+            that:
+              - item.name not in ['data', 'config', 'secrets', 'tmp']
+            fail_msg: >-
+              k8s_aether.volumes: the name '{{ item.name }}' is reserved (data, config, secrets, tmp: aether's own
+              volumes), pick another one.
+            quiet: true
+          loop: "{{ k8s_aether_config.volumes }}"
+          loop_control:
+            label: "{{ item.name }}"
+
+        # A scan folder outside the volumes doesn't exist in the pod: aether would scan nothing there
+        - name: Fail if a scan folder is outside the music volumes
+          ansible.builtin.assert:
+            that:
+              - item.name | default('', true) | string | length > 0
+              - >-
+                k8s_aether_config.volumes | map(attribute='path') | map('string')
+                | map('regex_replace', '(.)/+$', '\\1')
+                | select('in', k8s_aether_scan_parents) | list | length > 0
+            fail_msg: >-
+              k8s_aether.scan_folders: '{{ item.path | default('') }}' needs a name and must lie in one of the
+              volumes (k8s_aether.volumes: {{ k8s_aether_config.volumes | map(attribute='path') | join(', ') }}).
+            quiet: true
+          loop: "{{ k8s_aether_config.scan_folders }}"
+          loop_control:
+            label: "{{ item.path | default('') }}"
+          vars:
+            # the folder and every directory above it
+            k8s_aether_scan_parents: >-
+              {%- set parts = (item.path | default('') | string).strip('/').split('/') -%}
+              {%- set ns = namespace(parents=[]) -%}
+              {%- for i in range(1, parts | length + 1) -%}
+              {%-   set ns.parents = ns.parents + ['/' ~ (parts[:i] | join('/'))] -%}
+              {%- endfor -%}
+              {{ ns.parents }}
+
+        # The route helper checks the rest of each route. The hosts default to none: a route without one would be the
+        # cluster's catch-all, which is the front page's.
+        - name: Fail if a route is not a mapping or has no host
+          ansible.builtin.assert:
+            that:
+              - k8s_aether_config.routes is sequence and k8s_aether_config.routes is not string
+              - k8s_aether_config.routes is not mapping
+              - k8s_aether_config.routes | reject('mapping') | list | length == 0
+              - k8s_aether_config.routes | rejectattr('hosts', 'defined') | list | length == 0
+              - k8s_aether_config.routes | map(attribute='hosts') | reject | list | length == 0
+            fail_msg: >-
+              k8s_aether.routes must be a list of routes, each with its hosts, e.g. routes: [{hosts:
+              [music.example.com]}] ([]: no address), got {{ k8s_aether_config.routes | to_json }}.
+            quiet: true
+
+    # ==========================================================================================================
+    # Deploy
+    # ==========================================================================================================
+    - name: Deploy aether
+      when: k8s_aether_config.state == 'present'
+      module_defaults:
+        group/kubernetes.core.k8s: "{{ k8s_admin_access }}"
+      vars:
+        k8s_aether_proxy_auth: "{{ k8s_aether_config.auth.method == 'proxy-header' }}"
+      block:
+        # The data directory; music as it is, or as directories root creates (create: true)
+        - name: List the host directories of the namespace
+          ansible.builtin.set_fact:
+            k8s_aether_volumes: >-
+              {%- set ns = namespace(volumes=[{'name': 'data', 'path': k8s_aether_config.data_dir,
+                    'owner': k8s_aether_config.uid, 'group': k8s_aether_config.gid, 'mode': '0750'}]) -%}
+              {%- for volume in k8s_aether_config.volumes -%}
+              {%- set ns.volumes = ns.volumes + [{'name': volume.name, 'path': volume.path}
+                    | combine({'owner': k8s_aether_config.uid, 'group': k8s_aether_config.gid, 'mode': '2770',
+                               'create': true}
+                              if volume.create | default(false) | bool else {})] -%}
+              {%- endfor -%}
+              {{ ns.volumes }}
+
+        # The defaults of a route that the inventory may leave out. native: aether's own login, no single sign-on.
+        # proxy-header: behind the single sign-on, which sets the identity headers, except /rest, where the Subsonic
+        # clients sign in with their API key.
+        - name: Set the routes with their defaults
+          ansible.builtin.set_fact:
+            k8s_aether_routes: >-
+              {%- set ns = namespace(routes=[]) -%}
+              {%- for route in k8s_aether_config.routes -%}
+              {%-   set filled = {'name': 'aether', 'sso': k8s_aether_proxy_auth | bool, 'tls': 'host',
+                                  'title': 'Aether'} | combine(route) -%}
+              {%-   if filled.sso | bool and 'sso_except_paths' not in route -%}
+              {%-     set filled = filled | combine({'sso_except_paths': ['/rest']}) -%}
+              {%-   endif -%}
+              {%-   set ns.routes = ns.routes + [filled] -%}
+              {%- endfor -%}
+              {{ ns.routes }}
+
+        - name: The app's namespace
+          ansible.builtin.import_role:
+            name: k8s_namespace
+          vars:
+            k8s_namespace_name: "{{ k8s_aether_config.namespace }}"
+            k8s_namespace_owner: aether
+            k8s_namespace_pod_security: "{{ k8s_aether_config.pod_security }}"
+
+        - name: Reserve the host directories of the app as PersistentVolumes
+          ansible.builtin.import_role:
+            name: k8s_volumes
+          vars:
+            k8s_volumes_namespace: "{{ k8s_aether_config.namespace }}"
+            k8s_volumes_list: "{{ k8s_aether_volumes }}"
+
+        # One template per resource kind, applied in the order of k8s_aether_manifests: the NetworkPolicy first, so the
+        # pod never starts unisolated; the ConfigMap, the Secret, the claims and the Service before the routes and the
+        # Deployment. The Secret is applied with no_log. The manifests don't set the namespace: the task does. Same
+        # apply as roles/k8s/services/samplecontent.
+        - name: Apply the aether manifests
+          kubernetes.core.k8s:
+            namespace: "{{ k8s_aether_config.namespace }}"
+            definition: "{{ item }}"
+            apply: true
+            server_side_apply:
+              field_manager: autobott-k8s
+              force_conflicts: true
+            wait: true
+          loop: >-
+            {{ query('ansible.builtin.template', *k8s_aether_manifests)
+               | map('ansible.builtin.from_yaml_all') | map('list') | flatten(levels=1) }}
+          loop_control:
+            label: "{{ item.kind }}/{{ item.metadata.name }}"
+          no_log: "{{ item.kind == 'Secret' }}"
+          vars:
+            k8s_aether_manifests:
+              - netpol.yaml.j2
+              - configmap.yaml.j2
+              - secret.yaml.j2
+              - pvc.yaml.j2
+              - service.yaml.j2
+
+        - name: Aether's routes
+          ansible.builtin.import_role:
+            name: k8s_route
+          vars:
+            k8s_route_namespace: "{{ k8s_aether_config.namespace }}"
+            k8s_route_owner: aether
+            k8s_route_list: "{{ k8s_aether_routes }}"
+
+        # wait: true waits for its pod
+        - name: Apply the aether Deployment
+          kubernetes.core.k8s:
+            namespace: "{{ k8s_aether_config.namespace }}"
+            definition: "{{ item }}"
+            apply: true
+            server_side_apply:
+              field_manager: autobott-k8s
+              force_conflicts: true
+            wait: true
+            # the first image pull
+            wait_timeout: 600
+          loop: >-
+            {{ query('ansible.builtin.template', 'deployment.yaml.j2')
+               | map('ansible.builtin.from_yaml_all') | map('list') | flatten(levels=1) }}
+          loop_control:
+            label: "{{ item.kind }}/{{ item.metadata.name }}"
+
+    # ==========================================================================================================
+    # Remove
+    # ==========================================================================================================
+    # The namespace with everything in it (aether, its routes) and its PersistentVolumes; the host directories stay
+    - name: Remove aether
+      when: k8s_aether_config.state == 'absent'
+      block:
+        - name: Delete the app's namespace
+          ansible.builtin.import_role:
+            name: k8s_namespace
+          vars:
+            k8s_namespace_name: "{{ k8s_aether_config.namespace }}"
+            k8s_namespace_owner: aether
+            k8s_namespace_state: absent

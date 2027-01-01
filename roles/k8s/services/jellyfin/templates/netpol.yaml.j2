@@ -1,0 +1,44 @@
+{#
+  Both always rendered (resources dropped from a template are not pruned). A policy without ingress rules lets
+  nothing in. Not ingress: [], which the API server drops: server-side apply would change it again on every run.
+#}
+---
+# The ingress controller may reach jellyfin
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ingress-controller
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ k8s_config.ingress.namespace }}
+          podSelector:
+            matchLabels: {{ k8s_config.ingress.pod_labels | to_json }}
+      ports:
+        - port: 8096
+---
+# The pods of the namespaces in allowed_namespaces may reach jellyfin, e.g. the *arrs to refresh the libraries
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-namespaces
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+{% if k8s_jellyfin_config.allowed_namespaces %}
+  ingress:
+    - from:
+{% for namespace in k8s_jellyfin_config.allowed_namespaces %}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ namespace }}
+{% endfor %}
+      ports:
+        - port: 8096
+{% endif %}

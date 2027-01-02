@@ -3,7 +3,7 @@
 ## Overview
 
 Shared hosting: each entry of `k8s_vhosts.tenants` is one tenant, with one namespace (`vhost-<tenant>`), one site
-(nginx and PHP-FPM in one pod, `serversideup/php`), one host folder, at most one database on the shared MariaDB and one
+(nginx and PHP-FPM in one pod, autobott's `php-nginx` image), one host folder, at most one database on the shared MariaDB and one
 on the shared PostgreSQL (both named after the namespace), and its routes. The tenants are other people's sites: the
 role sets each one up (domains, routes, limits, database), the tenant's owner then uploads the code and runs the site.
 
@@ -25,18 +25,15 @@ role sets each one up (domains, routes, limits, database), the tenant's owner th
 - **uid:** required, an integer of at least 10000 (no host account, no other app: the shared MariaDB runs as 999),
   unique among the present tenants. The pod runs as `uid:uid`, and root keeps the host folder `<data_dir>/<tenant>`
   owned by it, mode `0750`. No `fsGroup`: the kubelet would chown and chmod the tenant's files on every start.
-- **Read-only root filesystem:** the image runs with `DISABLE_DEFAULT_CONFIG=true` (its entrypoint would write its
-  config into `/etc`), `S6_READ_ONLY_ROOT=1`, and `S6_YES_I_WANT_A_WORLD_WRITABLE_RUN_BECAUSE_KUBERNETES=1` (`/run` is
-  an `emptyDir`, root's and world-writable; only the tenant's uid runs in the pod). `emptyDir`s: `/tmp` (sessions,
-  uploads), `/run` (s6, nginx's pid), `/var/cache/nginx`, `/var/log/nginx` (only nginx's start-up message). Checked
-  on the VM, 2026-12-30.
-- **nginx config is ours:** with the image's config off, the ConfigMap `nginx` is the whole of it: `nginx.conf` (gzip,
+- **Read-only root filesystem:** the image (see "Image") needs only two `emptyDir`s: `/tmp` (PHP's sessions, uploads
+  and temp files, nginx's temp files in `/tmp/nginx`) and `/run` (nginx's pid).
+- **nginx config is ours:** the ConfigMap `nginx` replaces the image's config, and is the whole of it: `nginx.conf` (gzip,
   `client_max_body_size` = `php.post_max_size`, logs to stdout/stderr) and the server block `default.conf` per `type`:
   `php` (`try_files $uri $uri/ /index.php?$args`, FastCGI to the pod's PHP-FPM, `fastcgi_read_timeout 300s`),
   `static` (files only), `spa` (`try_files $uri /index.html`); these two refuse `.php`, `.phtml` and `.phar` files
   (403), which they would otherwise serve as their source. All three deny dotfiles (except `/.well-known`) and
-  backups, dumps, logs and config files (`.sql`, `.bak`, `.ini`, ...), and answer `/healthcheck` with PHP-FPM's ping,
-  which the image's start-up check waits for. Document root: `/var/www/html[/<document_root>]`; root creates the
+  backups, dumps, logs and config files (`.sql`, `.bak`, `.ini`, ...), and answer `/healthcheck` with PHP-FPM's ping.
+  `nginx.conf` keeps `daemon off;`: the image's launcher runs nginx in the foreground. Document root: `/var/www/html[/<document_root>]`; root creates the
   `document_root` folder. A checksum of the ConfigMap rolls the pod when it changes (the files are `subPath` mounts).
 - **HTTPS behind the ingress controller:** PHP gets `HTTPS=on` when the controller says the browser came over HTTPS
   (`X-Forwarded-Proto`; only the controller reaches the pod), so WordPress builds `https://` URLs.
@@ -54,10 +51,11 @@ role sets each one up (domains, routes, limits, database), the tenant's owner th
   `true`, so the front page lists the sites; `link: false` keeps one off. No single sign-on, so no
   `autobott-k8s/sso` label.
 - **Limits:** one replica, `Recreate` (files and sessions on one local volume), `resources` per tenant, and a
-  ResourceQuota `tenant` from `quota`. The role fails when the quota limits a resource the site doesn't set (the API
-  would refuse the pod).
+  ResourceQuota `tenant` from `quota`. The role fails when the quota limits a resource that a container doesn't set
+  (the API would refuse the pod).
 - **SFTP** (`sftp.enabled`, opt-in): one OpenSSH `sshd` pod per tenant (never one process holding every tenant's
-  files), SFTP only, on the tenant's folder (`/data`, the login's home). Details below.
+  files), SFTP only, on the tenant's folder (`/data`, the login's home), with an `ssh-agent` container that holds the
+  host key. Details below.
 - **NetworkPolicies** (`templates/netpol.yaml.j2`): `default-deny` holds every pod of the namespace, `web` lets the
   ingress controller reach port 8080 and the site out to DNS, its databases, the internet and the public entry (see
   "Network"), `sftp` lets anyone reach the SFTP server's port 2222 and gives it no egress at all, DNS included
@@ -102,59 +100,67 @@ Egress of the site's pod (the NetworkPolicy `web`):
   reaches the node's SSH, the API (6443), the kubelet or the SFTP ports. A new node needs a rerun of the role.
 - **Blocked means refused:** kube-router rejects (`icmp-port-unreachable`), so a blocked connection fails at once
   with "Connection refused" rather than timing out.
-- **The SFTP pod** has no egress at all, not even DNS: sshd only answers.
+- **The SFTP pod** has no egress at all, not even DNS: sshd only answers, and it reaches the agent over a socket in
+  the pod.
 
 ## SFTP
 
 A tenant with `sftp.enabled` gets the Secret `sftp`, the Deployment `sftp` and the `LoadBalancer` Service `sftp` on
-`sftp.port`; without it the role deletes the three (a new host key comes with the next one). Checked on the VM,
-2026-12-30.
+`sftp.port`; without it the role deletes the three (a new host key comes with the next one).
 
-- **Image:** `linuxserver/openssh-server` (Alpine, OpenSSH 10.3p1), pinned by digest (`sftp_image`). Only its sshd
-  binary runs: `command: /usr/sbin/sshd.pam -D -e -f /etc/ssh/sshd_config`; the image's init and scripts (which want
-  root) never do.
-- **Non-root:** sshd runs as the tenant's uid (`runAsUser`/`runAsGroup`, as the site: uploaded files belong to both),
-  `restricted`, read-only root filesystem, no ServiceAccount token. A non-root sshd can't chroot or switch users: it
-  logs in only the user whose uid it runs as, the tenant (login: the tenant's name). The container is the jail: it
-  mounts only the tenant's folder, and `ForceCommand internal-sftp -d /data` with `PermitTTY no`, `DisableForwarding
-  yes`, `PermitTunnel no` leaves no shell, no tunnel and no port forward. The login can still read the container's
-  own files (`ls /`, its `/etc/shadow` hash, the host key): hence one host key per tenant, and nothing of another
-  tenant in the pod.
+- **Image:** autobott's `sftp` (`ghcr.io/ansible-autobott/sftp`, from
+  [k8s-imgs](https://github.com/ansible-autobott/k8s-imgs)), pinned by digest (`sftp_image`): a static OpenSSH on
+  distroless, without OpenSSL or PAM, so **ed25519 keys only** (the role refuses other keys in `sftp.keys`).
+- **Two containers of the image, one pod:** `sshd` (the image's entrypoint) and `agent` (`agent-launcher`, which
+  starts `ssh-agent` on `/run/agent/agent.sock` and loads the private host key; it exits 1 when the key doesn't load,
+  so the container restarts). The agent is a native sidecar (an init container with `restartPolicy: Always`) with a
+  startup probe (`ssh-add -l`, which passes once the key is loaded): sshd exits when it finds no agent, so it starts
+  only after that probe. As two plain containers, sshd lost the race and restarted once on every new pod. sshd holds only the public key and signs through the agent (`HostKeyAgent`). Only the
+  agent container mounts the private key, and the pod never shares its process namespace: so the tenant, who can
+  read what the sshd container holds, never reaches the private key. The socket folder `/run/agent` is an `emptyDir`,
+  read-write in the agent, read-only in sshd.
+- **Non-root:** both containers run as the tenant's uid (`runAsUser`/`runAsGroup`, as the site: uploaded files belong
+  to both; `ssh-agent` serves only clients of its own uid), `restricted`, read-only root filesystem, no
+  ServiceAccount token. A non-root sshd can't chroot or switch users: it logs in only the user whose uid it runs as,
+  the tenant (login: the tenant's name). The container is the jail: it mounts only the tenant's folder, and
+  `ForceCommand internal-sftp -d /data` with `PermitTTY no`, `DisableForwarding yes`, `PermitTunnel no` leaves no
+  shell, no tunnel and no port forward. The login can still read the sshd container's own files (`ls /`, its
+  `/etc/shadow` hash, the public host key). `/dev/shm` and `/dev/mqueue`, which the container runtime mounts
+  writable even on a read-only root, get an empty read-only `emptyDir`, so the tenant writes nowhere outside `/data`.
 - **The Secret `sftp`** (`templates/secret.yaml.j2`) holds the pod's files, each a `subPath` mount: `sshd_config`,
-  the host key `ssh_host_ed25519_key`, `passwd`, `group`, `shadow` and `authorized_keys` (`AuthorizedKeysFile
-  /etc/ssh/authorized_keys/%u`). `UsePAM no`: sshd reads the password hash from `/etc/shadow` (SHA-512 crypt, a salt
-  derived from the tenant's name and uid, so the Secret renders the same on every run). Without a password the hash
-  is `*` and `PasswordAuthentication no` (not `!`, which locks the keys out too). A checksum of the Secret rolls the
-  pod when it changes.
+  the host key `ssh_host_ed25519_key` (agent only) and `ssh_host_ed25519_key.pub` (sshd only), `passwd` and `group`
+  (both containers: `ssh-agent` exits without a passwd entry for its uid), `shadow` and `authorized_keys`
+  (`AuthorizedKeysFile /etc/ssh/authorized_keys/%u`). sshd reads the password hash from `/etc/shadow` (SHA-512 crypt,
+  a salt derived from the tenant's name and uid, so the Secret renders the same on every run). Without a password the
+  hash is `*` and `PasswordAuthentication no` (not `!`, which locks the keys out too). A checksum of the Secret rolls
+  the pod when it changes.
 - **No `fsGroup`** (it would chown the tenant's files on every start): the Secret's files are root's with
-  `defaultMode` 0444. sshd refuses a group- or world-readable host key only when its own uid owns the file, so a
-  root-owned 0444 key is accepted. Readable by all in the pod means readable by the tenant only: nothing else runs in it.
+  `defaultMode` 0444. sshd and `ssh-add` refuse a group- or world-readable key only when their own uid owns the file,
+  so a root-owned 0444 key is accepted.
 - **Host key:** made once per tenant with `ssh-keygen` (ed25519) on the machine that runs Ansible, and read back from
-  the Secret on later runs, so clients never see it change.
+  the Secret on later runs, so clients never see it change. The public key is derived from it on every run
+  (`ssh-keygen -y`, also on the Ansible machine).
 - **Service:** `type: LoadBalancer` on `sftp.port`, `externalTrafficPolicy: Local`, so sshd sees the client's own
   address and its penalties for failed logins (`PerSourcePenalties`) hit that client only. ServiceLB (k3s) publishes
   the port on the node, unfiltered by the host firewall; **the port must also be listed in autobott's
   `k3s.servicelb_ports`**, so that the k3s role refuses a host program on it. A managed cluster gives it a cloud
   address. No readiness probe: OpenSSH penalizes connections that never log in, the kubelet's TCP probe included.
-- **Limits:** `sftp_resources` (requests 10m / 16Mi, limit 64Mi), overridable per tenant (`sftp.resources`); the
-  quota check covers them.
+- **Limits:** `sftp_resources` (requests 10m / 16Mi, limit 64Mi) for sshd, overridable per tenant
+  (`sftp.resources`), and `sftp_agent_resources` (requests 5m / 8Mi, limit 32Mi) for the agent, role-wide; the quota
+  check covers both.
 
 Connect: `sftp -P <port> <tenant>@<node>`, with the password or a key of `sftp.keys`.
 
 ## Image
 
-The default image is `serversideup/php:8.4-fpm-nginx`, pinned by digest. Its PHP has no `mysqli`, `gd`, `intl` or
-`exif`: **WordPress does not run on it** (`Undefined constant "MYSQLI_CLIENT_SSL"`, and WordPress needs `mysqli`).
-A derived image adds them:
+The default image is autobott's `php-nginx` (`ghcr.io/ansible-autobott/php-nginx`, from
+[k8s-imgs](https://github.com/ansible-autobott/k8s-imgs)), pinned by digest: Alpine with nginx and PHP-FPM 8.4, no
+init system (its launcher is PID 1 and starts PHP-FPM, then nginx), runs as any uid on a read-only root filesystem,
+port 8080, the `PHP_*` variables of `serversideup/php`. Its PHP has the extensions WordPress needs (`mysqli`, `gd`,
+`intl`, `exif`, ...; no `imagick`: WordPress falls back to `gd`).
 
-```Dockerfile
-FROM docker.io/serversideup/php:8.4-fpm-nginx@sha256:e2c7ddc8c085f2175c63a1293fbad009cfee04f32cbe81791587f5581a425b4a
-USER root
-RUN install-php-extensions mysqli gd intl exif
-USER www-data
-```
-
-A tenant pins its own image with `image` (e.g. to move one site to a new PHP version first).
+A tenant pins its own image with `image` (e.g. to move one site to a new PHP version first). Another image must serve
+the same port, mounts and `PHP_*` variables.
 
 ## Adding a tenant
 
@@ -183,7 +189,6 @@ A tenant pins its own image with `image` (e.g. to move one site to a new PHP ver
 - **Backups** of the tenants' files and databases: a separate project.
 - **No single sign-on** in front of the sites: basic auth only (the route helper's `basic_auth`).
 - **No database tool** (phpMyAdmin or similar).
-- **The PHP image:** the default has no `mysqli` (see "Image"); our own image comes later.
 - **Outbound abuse:** a hacked site can still send spam or attack hosts on the internet; nothing limits its outbound
   traffic. It can also reach the other tenants' public sites, as anyone can.
 - **Node addresses the API doesn't list** (a second public address on a node, not in the Node object) are not in the
@@ -196,10 +201,11 @@ A tenant pins its own image with `image` (e.g. to move one site to a new PHP ver
 |--------------------------|---------|---------|
 | `state` | `present` | `absent` removes every listed tenant |
 | `data_dir` | `/var/lib/autobott-k8s/vhosts` | the host folders, `<data_dir>/<tenant>` |
-| `image` | `serversideup/php:8.4-fpm-nginx@sha256:…` | the web image, unless a tenant pins its own |
-| `sftp_image` | `linuxserver/openssh-server:10.3_p1-r2-ls249@sha256:…` | the SFTP image |
+| `image` | `ghcr.io/ansible-autobott/php-nginx:1.0.0@sha256:…` | the web image, unless a tenant pins its own |
+| `sftp_image` | `ghcr.io/ansible-autobott/sftp:10.7.0@sha256:…` | the SFTP image (sshd and agent containers) |
 | `resources` | requests 10m / 64Mi, limit 256Mi | the web container's, per tenant overridable |
-| `sftp_resources` | requests 10m / 16Mi, limit 64Mi | the SFTP container's, per tenant overridable (`sftp.resources`) |
+| `sftp_resources` | requests 10m / 16Mi, limit 64Mi | the sshd container's, per tenant overridable (`sftp.resources`) |
+| `sftp_agent_resources` | requests 5m / 8Mi, limit 32Mi | the SFTP pod's agent container's |
 | `quota` | pods 4, requests 1 CPU / 512Mi, limits 1Gi | the namespace's ResourceQuota, per tenant overridable |
 | `php` | `memory_limit: 256M`, `upload_max_filesize: 64M`, `post_max_size: 64M`, `pm: ondemand`, `pm_max_children: 5` | per tenant overridable |
 | `tenants` | `{}` | the tenants, by name |
@@ -213,5 +219,5 @@ A tenant pins its own image with `image` (e.g. to move one site to a new PHP ver
 | `document_root` | `""` | the served folder, relative to the host folder |
 | `mariadb` / `postgres` | `false` | a database `<name>` on the shared server |
 | `routes` | required, at least one | the route helper's routes, each with `hosts` |
-| `sftp` | `{enabled: false, port, password, keys: [], resources}` | SFTP upload (see "SFTP"): login the tenant's name, with the password, a key, or both (at least one); port unique, 1024-65535, also in `k3s.servicelb_ports` |
+| `sftp` | `{enabled: false, port, password, keys: [], resources}` | SFTP upload (see "SFTP"): login the tenant's name, with the password, an ed25519 key, or both (at least one); port unique, 1024-65535, also in `k3s.servicelb_ports` |
 | `resources`, `quota`, `php` | the role's | overrides |

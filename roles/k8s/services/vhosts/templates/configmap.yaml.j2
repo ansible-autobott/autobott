@@ -1,6 +1,7 @@
 {#
-  nginx of the site. The image's own config is off (DISABLE_DEFAULT_CONFIG: its entrypoint would write into the
-  read-only root), so this is the whole of it: nginx.conf, and the server block default.conf per type.
+  nginx of the site. These files replace the image's own config (subPath mounts), so this is the whole of it:
+  nginx.conf (it keeps "daemon off;": the image's launcher runs nginx in the foreground), and the server block
+  default.conf per type.
 #}
 {% set tenant = k8s_vhosts_tenant %}
 {% set root = '/var/www/html' ~ ('/' ~ tenant.document_root if tenant.document_root else '') %}
@@ -65,8 +66,8 @@ data:
         charset utf-8;
         absolute_redirect off;
 
-        # PHP-FPM's ping, which the image's start-up check (s6) waits for. The site's own /healthcheck is hidden by
-        # it; from outside it answers only its status.
+        # PHP-FPM's ping, as the image's own config has it. The site's own /healthcheck is hidden by it; from outside
+        # it answers only its status.
         location = /healthcheck {
             access_log off;
             fastcgi_read_timeout 5s;

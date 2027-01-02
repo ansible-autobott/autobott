@@ -40,18 +40,8 @@ spec:
       containers:
         - name: web
           image: {{ tenant.image }}
+          # The ConfigMap nginx replaces the image's nginx config; PHP reads its settings from the variables below
           env:
-            # The image's entrypoint would write its own nginx and PHP config into the read-only root: the
-            # ConfigMap nginx is the config, PHP reads its settings from the variables below
-            - name: DISABLE_DEFAULT_CONFIG
-              value: "true"
-            - name: S6_READ_ONLY_ROOT
-              value: "1"
-            # /run is an emptyDir, root's and world-writable: s6 refuses it otherwise
-            - name: S6_YES_I_WANT_A_WORLD_WRITABLE_RUN_BECAUSE_KUBERNETES
-              value: "1"
-            - name: SHOW_WELCOME_MESSAGE
-              value: "false"
             - name: PHP_MEMORY_LIMIT
               value: "{{ tenant.php.memory_limit }}"
             - name: PHP_UPLOAD_MAX_FILE_SIZE
@@ -103,18 +93,12 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /var/www/html
-            # PHP's sessions, uploads and temp files
+            # PHP's sessions, uploads and temp files, and nginx's (/tmp/nginx: request bodies, FastCGI buffers)
             - name: tmp
               mountPath: /tmp
-            # s6-overlay's state and nginx's pid
+            # nginx's pid
             - name: run
               mountPath: /run
-            # nginx's temp files (request bodies, FastCGI buffers)
-            - name: nginx-cache
-              mountPath: /var/cache/nginx
-            # only for nginx's start-up message; it logs to stdout and stderr
-            - name: nginx-log
-              mountPath: /var/log/nginx
             - name: nginx
               mountPath: /etc/nginx/nginx.conf
               subPath: nginx.conf
@@ -131,17 +115,14 @@ spec:
           emptyDir: {}
         - name: run
           emptyDir: {}
-        - name: nginx-cache
-          emptyDir: {}
-        - name: nginx-log
-          emptyDir: {}
         - name: nginx
           configMap:
             name: nginx
 {% if tenant.sftp.enabled %}
 ---
-# The SFTP server (sftp.enabled): OpenSSH's sshd as the tenant's uid, SFTP only, on the site's files. Its config, host
-# key and login come from the Secret sftp (secret.yaml.j2).
+# The SFTP server (sftp.enabled): OpenSSH's sshd as the tenant's uid, SFTP only, on the site's files, and an ssh-agent
+# that holds its host key, in two containers of the sftp image. Their config, host key and login come from the Secret
+# sftp (secret.yaml.j2).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -165,24 +146,65 @@ spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
       # The tenant's uid, as the site: the uploaded files belong to both. No fsGroup (see the site's): the Secret's
-      # files are root's and readable by all (0444), which sshd accepts for its host key.
+      # files are root's and readable by all (0444), which sshd and ssh-add accept for a key. Both containers run as
+      # the tenant's uid: ssh-agent serves only clients of its own uid. Never shareProcessNamespace: the containers'
+      # boundary keeps the private host key, in the agent container only, from the tenant.
       securityContext:
         runAsNonRoot: true
         runAsUser: {{ tenant.uid }}
         runAsGroup: {{ tenant.uid }}
         seccompProfile:
           type: RuntimeDefault
+      initContainers:
+        # ssh-agent with the private host key, a sidecar (restartPolicy: Always): it runs beside sshd, and sshd starts
+        # only once its startup probe passes, as sshd exits when it finds no agent. The launcher removes a stale
+        # socket, starts the agent and loads the key; it exits 1 when the key doesn't load, so the container restarts.
+        - name: agent
+          image: {{ k8s_vhosts_config.sftp_image }}
+          restartPolicy: Always
+          command:
+            - /usr/bin/agent-launcher
+            - /run/agent/agent.sock
+            - /etc/ssh/hostkeys/ssh_host_ed25519_key
+          env:
+            - name: SSH_AUTH_SOCK
+              value: /run/agent/agent.sock
+          # The agent serves a key: ssh-add -l exits 0 only then
+          startupProbe:
+            exec:
+              command:
+                - /usr/bin/ssh-add
+                - -l
+            periodSeconds: 1
+            failureThreshold: 30
+          resources: {{ k8s_vhosts_config.sftp_agent_resources | to_json }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: agent
+              mountPath: /run/agent
+            - name: sftp
+              mountPath: /etc/ssh/hostkeys/ssh_host_ed25519_key
+              subPath: ssh_host_ed25519_key
+              readOnly: true
+            # ssh-agent exits without a passwd entry for its uid
+            - name: sftp
+              mountPath: /etc/passwd
+              subPath: passwd
+              readOnly: true
+            - name: sftp
+              mountPath: /etc/group
+              subPath: group
+              readOnly: true
       containers:
+        # sshd, the image's entrypoint (sshd -D -e -f /etc/ssh/sshd_config). It holds only the public host key and
+        # signs with the agent's key over /run/agent/agent.sock (HostKeyAgent).
         - name: sshd
           image: {{ k8s_vhosts_config.sftp_image }}
-          # Only the image's sshd: its init and scripts (which want root) never run. sshd.pam with UsePAM no: the
-          # password check reads /etc/shadow.
-          command:
-            - /usr/sbin/sshd.pam
-            - -D
-            - -e
-            - -f
-            - /etc/ssh/sshd_config
           ports:
             - name: sftp
               containerPort: 2222
@@ -203,9 +225,10 @@ spec:
               mountPath: /etc/ssh/sshd_config
               subPath: sshd_config
               readOnly: true
+            # the public host key only
             - name: sftp
-              mountPath: /etc/ssh/hostkeys/ssh_host_ed25519_key
-              subPath: ssh_host_ed25519_key
+              mountPath: /etc/ssh/hostkeys/ssh_host_ed25519_key.pub
+              subPath: ssh_host_ed25519_key.pub
               readOnly: true
             - name: sftp
               mountPath: /etc/ssh/authorized_keys/{{ tenant.name }}
@@ -223,6 +246,18 @@ spec:
               mountPath: /etc/shadow
               subPath: shadow
               readOnly: true
+            # the agent's socket, which sshd only uses
+            - name: agent
+              mountPath: /run/agent
+              readOnly: true
+            # The container runtime mounts both writable even on a read-only root: empty and read-only, so the tenant
+            # writes nowhere outside /data
+            - name: empty
+              mountPath: /dev/shm
+              readOnly: true
+            - name: empty
+              mountPath: /dev/mqueue
+              readOnly: true
       volumes:
         - name: data
           persistentVolumeClaim:
@@ -231,4 +266,8 @@ spec:
           secret:
             secretName: sftp
             defaultMode: 0444
+        - name: agent
+          emptyDir: {}
+        - name: empty
+          emptyDir: {}
 {% endif %}

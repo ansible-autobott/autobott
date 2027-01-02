@@ -131,32 +131,34 @@
               - k8s_vhosts_t.sftp['keys'] | reject('string') | list | length == 0
               - >-
                 k8s_vhosts_t.sftp['keys'] | map('trim')
-                | reject('match', '^(ssh-|ecdsa-|sk-)[-a-z0-9@.]+ [A-Za-z0-9+/=]+( [^\n]*)?\Z') | list | length == 0
+                | reject('match', '^ssh-ed25519 [A-Za-z0-9+/=]+( [^\n]*)?\Z') | list | length == 0
               - k8s_vhosts_t.sftp.password | length > 0 or k8s_vhosts_t.sftp['keys'] | length > 0
               - k8s_vhosts_t.sftp.resources is mapping
             fail_msg: >-
               k8s_vhosts.tenants.{{ item }}.sftp: a password (a string, from the inventory secrets), keys (a list of
-              public keys, one line each, e.g. "ssh-ed25519 AAAA... me@laptop"), or both, and resources a mapping.
+              ed25519 public keys, one line each, e.g. "ssh-ed25519 AAAA... me@laptop": the SFTP image refuses RSA
+              and ECDSA), or both, and resources a mapping.
             quiet: true
           loop: "{{ k8s_vhosts_sftp | map(attribute='name') | list }}"
 
         # A quota on requests.cpu, limits.memory, ... refuses every pod that doesn't set that value: the site's, and
-        # the SFTP server's with sftp.enabled
+        # the SFTP server's two containers with sftp.enabled
         - name: Fail if the quota limits a resource that the site or the SFTP server doesn't set
           ansible.builtin.assert:
             that:
               - k8s_vhosts_unset | length == 0
             fail_msg: >-
-              k8s_vhosts.tenants.{{ item }}: its quota limits {{ k8s_vhosts_unset | join(', ') }}, so every pod of the
-              namespace must set it, but its resources (or sftp.resources) don't. Set them there, or drop them from
-              quota.
+              k8s_vhosts.tenants.{{ item }}: its quota limits {{ k8s_vhosts_unset | join(', ') }}, so every container
+              of the namespace must set it, but its resources (or sftp.resources, or the role's sftp_agent_resources)
+              don't. Set them there, or drop them from quota.
             quiet: true
           loop: "{{ k8s_vhosts_present | map(attribute='name') | list }}"
           vars:
             k8s_vhosts_unset: >-
               {%- set ns = namespace(unset=[]) -%}
               {%- set pods = [k8s_vhosts_t.resources]
-                             + ([k8s_vhosts_t.sftp.resources] if k8s_vhosts_t.sftp.enabled else []) -%}
+                             + ([k8s_vhosts_t.sftp.resources, k8s_vhosts_config.sftp_agent_resources]
+                                if k8s_vhosts_t.sftp.enabled else []) -%}
               {%- for key in k8s_vhosts_t.quota if key is match('^(requests|limits)\.') -%}
               {%-   set kind, res = key.split('.', 1) -%}
               {%-   for resources in pods -%}

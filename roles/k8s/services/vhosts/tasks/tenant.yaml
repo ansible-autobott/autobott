@@ -102,8 +102,9 @@
         quiet: true
 
     # The SFTP server's host key: clients remember it, so the role makes it once and reads it back from the Secret sftp
-    # on later runs. One per tenant: the tenant can read it in its own pod (no chroot). A new one comes only after the
-    # Secret is gone (sftp turned off, or the tenant removed). no_log: the private key.
+    # on later runs. One per tenant. The private key is mounted only in the pod's agent container, out of the tenant's
+    # reach; sshd gets the public key. A new one comes only after the Secret is gone (sftp turned off, or the tenant
+    # removed). no_log: the private key.
     - name: Find the SFTP host key of {{ k8s_vhosts_tenant.name }}
       when: k8s_vhosts_tenant.sftp.enabled
       kubernetes.core.k8s_info:
@@ -147,6 +148,33 @@
       ansible.builtin.set_fact:
         k8s_vhosts_sftp_host_key: "{{ k8s_vhosts_sftp_host_key_new.stdout ~ '\n' }}"
       no_log: true
+
+    # The public host key, for sshd, from the private one on every run: the Secrets written before the agent held the
+    # key have none. ssh-keygen wants the key in a file only its owner reads. no_log: the private key goes in.
+    - name: Derive the public SFTP host key of {{ k8s_vhosts_tenant.name }}
+      when: k8s_vhosts_tenant.sftp.enabled
+      delegate_to: localhost
+      become: false
+      ansible.builtin.shell:
+        cmd: >-
+          set -e;
+          umask 077;
+          dir=$(mktemp -d);
+          trap 'rm -rf "$dir"' EXIT;
+          cat > "$dir/key";
+          ssh-keygen -y -f "$dir/key"
+        executable: /bin/sh
+        stdin: "{{ k8s_vhosts_sftp_host_key }}"
+        stdin_add_newline: false
+      register: k8s_vhosts_sftp_host_pub_out
+      changed_when: false
+      check_mode: false
+      no_log: true
+
+    - name: Keep the public SFTP host key of {{ k8s_vhosts_tenant.name }}
+      when: k8s_vhosts_tenant.sftp.enabled
+      ansible.builtin.set_fact:
+        k8s_vhosts_sftp_host_pub: "{{ k8s_vhosts_sftp_host_pub_out.stdout ~ '\n' }}"
 
     # One template per resource kind, applied in the order of k8s_vhosts_manifests: the NetworkPolicies first, so the
     # site never starts unisolated; the quota before any pod; the ConfigMap, the Secret, the claim and the Services

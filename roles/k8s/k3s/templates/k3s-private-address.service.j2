@@ -1,0 +1,17 @@
+# {{ ansible_managed }}
+# The private address k3s runs on (k3s.private_address), on a dummy interface only this host reaches. Before k3s:
+# k3s binds the API and the kubelet to it and fails without it. See the k3s role's About.md ("Private address").
+[Unit]
+Description=Private address of k3s ({{ k3s_config.private_interface }})
+Before=k3s.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c '/usr/sbin/ip link show {{ k3s_config.private_interface }} >/dev/null 2>&1 || /usr/sbin/ip link add {{ k3s_config.private_interface }} type dummy'
+ExecStart=/usr/sbin/ip address flush dev {{ k3s_config.private_interface }}
+ExecStart=/usr/sbin/ip address add {{ k3s_config.private_address }}/32 dev {{ k3s_config.private_interface }}
+ExecStart=/usr/sbin/ip link set {{ k3s_config.private_interface }} up
+
+[Install]
+WantedBy=multi-user.target

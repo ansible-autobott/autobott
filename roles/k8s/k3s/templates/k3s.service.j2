@@ -2,8 +2,9 @@
 [Unit]
 Description=Lightweight Kubernetes
 Documentation=https://k3s.io
-After=network-online.target
+After=network-online.target k3s-private-address.service
 Wants=network-online.target
+Requires=k3s-private-address.service
 
 [Service]
 Type=notify

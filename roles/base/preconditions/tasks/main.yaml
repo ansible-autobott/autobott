@@ -20,16 +20,8 @@
     # Flags of roles in later plays (e.g. k3s) are only defined here when the inventory sets them: default(false)
     # matches their role defaults.
 
-    # The linux_servers play and the k8s_clusters play both claim ports 80/443 and the firewall
-    - name: Fail when the host is both a linux server and a k8s cluster
-      ansible.builtin.fail:
-        msg: >-
-          The host is in both the linux_servers and the k8s_clusters inventory groups. A host is either a server
-          or a k8s cluster: remove it from one of the two groups.
-      when:
-        - "'linux_servers' in group_names"
-        - "'k8s_clusters' in group_names"
-
+    # A host may be both a linux server and a k8s cluster: k3s only listens on its private address, and its role
+    # fails on its own when a program of the linux_servers play (e.g. Caddy) holds a port ServiceLB publishes.
     - name: Fail when the host is both a linux desktop and a k8s cluster
       ansible.builtin.fail:
         msg: >-

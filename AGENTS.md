@@ -122,9 +122,10 @@ make run INV=../autobott-inventory/inventory.yaml HOST=athena.lan TAG=ifmrip
 6. **All hosts (tools)** — cli-apps, dev-* toolchains
 7. **post-setup** — finalization, version write
 
-A `k8s_clusters` host is in no other host-type group: `base/preconditions` fails a host that is also in
-`linux_servers` or `linux_desktop`, and a host with `run_role_k3s: true` outside `k8s_clusters`.
-(`linux_servers` + `linux_desktop` on one host is allowed.)
+A `k8s_clusters` host may also be in `linux_servers` (k3s only listens on its private address; the k3s role fails when
+a service of the server play, e.g. Caddy, holds a port ServiceLB publishes), never in `linux_desktop`:
+`base/preconditions` fails a host in `k8s_clusters` and `linux_desktop`, and a host with `run_role_k3s: true` outside
+`k8s_clusters`. (`linux_servers` + `linux_desktop` on one host is allowed.)
 
 ### Role Organization
 

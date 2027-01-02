@@ -2,7 +2,8 @@
 # k3s
 #============================================================================================================
 # Single-node k3s server: Flannel CNI, Traefik ingress on ports 8083/8446 (below, see roles/k8s/k3s/About.md).
-# Enabling k3s also turns on the firewall and registers the rules k3s needs.
+# k3s runs on the role's private address (k3s.private_address, 10.254.254.1 on k3s0), never on the VM's eth0.
+# The VM runs the firewall (security.yaml), so k3s registers the rules it needs there.
 # The role defaults (version, cluster/service CIDRs, cluster DNS) fit this box as is.
 # The apps on it (sample page included) come from autobott-k8s, with its own host_vars overlay.
 run_role_k3s: true

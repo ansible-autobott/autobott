@@ -39,6 +39,66 @@
           there (known versions: {{ k3s_checksums.keys() | join(', ') }}).
         quiet: true
 
+    # k3s only runs on the private address, never on a public one (About.md, "Private address"). No netaddr on the
+    # controller, so the address is compared as an integer: it is inside net/p when both, divided by 2^(32-p), match.
+    - name: Fail on a private address that is not one IPv4 address
+      ansible.builtin.assert:
+        that:
+          - k3s_config.private_address | string is match('^\d{1,3}(\.\d{1,3}){3}$')
+          - (k3s_config.private_address | string).split('.') | map('int') | max <= 255
+        fail_msg: >-
+          k3s.private_address {{ k3s_config.private_address }} is not one IPv4 address: write it without a prefix,
+          e.g. 10.254.254.1.
+        quiet: true
+
+    - name: Find the ranges that hold the private address
+      vars:
+        k3s_private_ranges: ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16']
+      ansible.builtin.set_fact:
+        k3s_private_address_in: >-
+          {%- set ns = namespace(found=[]) -%}
+          {%- set a = (k3s_config.private_address | string).split('.') | map('int') | list -%}
+          {%- set addr = a[0] * 16777216 + a[1] * 65536 + a[2] * 256 + a[3] -%}
+          {%- for cidr in k3s_private_ranges + [k3s_config.cluster_cidr, k3s_config.service_cidr] -%}
+          {%- set n = cidr.split('/')[0].split('.') | map('int') | list -%}
+          {%- set size = 2 ** (32 - (cidr.split('/')[1] | int)) -%}
+          {%- if addr // size == (n[0] * 16777216 + n[1] * 65536 + n[2] * 256 + n[3]) // size -%}
+          {%- set ns.found = ns.found + [cidr] -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {{ ns.found }}
+
+    - name: Fail on a private address outside the private ranges or inside the cluster's
+      ansible.builtin.assert:
+        that:
+          - k3s_private_address_in | select('in', ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16']) | list | length > 0
+          - k3s_config.cluster_cidr not in k3s_private_address_in
+          - k3s_config.service_cidr not in k3s_private_address_in
+        fail_msg: >-
+          k3s.private_address {{ k3s_config.private_address }} must be private (10.0.0.0/8, 172.16.0.0/12 or
+          192.168.0.0/16) and outside cluster_cidr ({{ k3s_config.cluster_cidr }}) and service_cidr
+          ({{ k3s_config.service_cidr }}); it is in: {{ k3s_private_address_in | join(', ') or 'no private range' }}.
+        quiet: true
+
+    # Split on whitespace first: the unit joins extra_args with spaces, so "--node-ip 1.2.3.4" in one item is a flag
+    # too. Rejected: k3s's own address flags (-i is --node-ip), and address settings handed to the kubelet, the API
+    # server or kube-proxy (--kubelet-arg=address=..., or --kube-apiserver-arg followed by bind-address=...).
+    - name: Fail on extra arguments that move k3s off the private address
+      vars:
+        k3s_forbidden_args: >-
+          {{ k3s_config.extra_args | map('string') | map('split') | flatten
+          | select('match', '^(-i|--node-ip|--advertise-address|--bind-address|--node-external-ip|--flannel-iface'
+          ~ '|--flannel-backend)(=|$)|^(--(kubelet|kube-apiserver|kube-proxy)-arg=)?'
+          ~ '(address|bind-address|advertise-address|healthz-bind-address)=') | list }}
+      ansible.builtin.assert:
+        that:
+          - k3s_forbidden_args | length == 0
+        fail_msg: >-
+          k3s.extra_args sets {{ k3s_forbidden_args | join(', ') }}, which the role sets itself: k3s only runs on
+          k3s.private_address ({{ k3s_config.private_address }}), never on a public address. Remove them; change
+          k3s.private_address or k3s.private_interface instead.
+        quiet: true
+
     # Kubernetes upgrades one minor version at a time, and going back a minor version needs a restore of a datastore
     # backup taken on it (docs.k3s.io/upgrades). Checked against the version the server runs, not the installed binary:
     # after a run that failed before restarting k3s, the binary is already the new one. Empty on a fresh host or while
@@ -179,6 +239,30 @@
         - ctr
 
     # ====================================================
+    # Private address
+    # ====================================================
+    # The dummy interface with the private address, before the config that binds k3s to it. Restarted when its unit
+    # changes (a new address replaces the old one); k3s.service requires it, so k3s never starts without it.
+
+    - name: Install the unit of the private address
+      ansible.builtin.template:
+        src: k3s-private-address.service.j2
+        dest: /etc/systemd/system/k3s-private-address.service
+        owner: root
+        group: root
+        mode: "0644"
+      register: k3s_private_unit
+      notify:
+        - restart k3s
+
+    - name: Bring up the private address
+      ansible.builtin.systemd:
+        name: k3s-private-address
+        enabled: true
+        state: "{{ 'restarted' if k3s_private_unit is changed else 'started' }}"
+        daemon_reload: "{{ k3s_private_unit is changed }}"
+
+    # ====================================================
     # Config
     # ====================================================
 
@@ -195,8 +279,9 @@
     # ====================================================
     # Firewall
     # ====================================================
-    # k3s always runs behind the firewall: this turns the firewall role on and registers the rules k3s
-    # needs (see About.md):
+    # The firewall is the host's choice (run_role_firewall), not forced by k3s: nothing of k3s listens on a public
+    # address (see "Private address" in About.md). When the host runs the firewall, this registers the rules k3s
+    # needs; when it does not, every task of the import is skipped:
     # - host -> pods (kubelet probes, API server -> pods): the firewall rejects outgoing traffic by default.
     # - pods -> host (the API, also through the kubernetes Service, e.g. CoreDNS): the firewall rejects
     #   incoming traffic by default.
@@ -204,11 +289,10 @@
     #   rules drop forwarded traffic to private addresses, which includes the pod network.
     # Service IPs are already rewritten to pod or host IPs when UFW checks the packet.
 
-    - name: Enable the firewall with the rules k3s needs # noqa: role-name[path] var-naming[no-role-prefix]
+    - name: Register the firewall rules k3s needs # noqa: role-name[path] var-naming[no-role-prefix]
       ansible.builtin.import_role:
         name: security/firewall
       vars:
-        run_role_firewall: true
         firewall_dropin_name: k3s
         firewall_dropin_rules:
           - direction: out
@@ -256,6 +340,20 @@
       delay: 5
       until: k3s_ready.rc == 0
       changed_when: false
+
+    # A cluster set up before the private address ran Flannel's VXLAN backend. host-gw leaves its device behind,
+    # with its UDP socket (8472) still open on the former node IP: delete it. A fresh cluster never has one.
+    - name: Find the VXLAN device of the former Flannel backend
+      ansible.builtin.command: /usr/sbin/ip link show flannel.1
+      register: k3s_flannel_vxlan
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Delete the VXLAN device of the former Flannel backend
+      ansible.builtin.command: /usr/sbin/ip link delete flannel.1
+      when: k3s_flannel_vxlan.rc == 0
+      changed_when: true
 
     # ====================================================
     # Traefik (ingress)

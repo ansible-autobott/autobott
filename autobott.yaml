@@ -71,7 +71,8 @@
 
 #============================================================================================================
 # K8s Cluster
-# never also a linux_servers or linux_desktop host: base/preconditions fails a host that is in both groups
+# may also be a linux_servers host (after that play, so the k3s port check sees Caddy and the other services), never
+# a linux_desktop host: base/preconditions fails a host that is in k8s_clusters and linux_desktop
 #============================================================================================================
 - hosts:
     - k8s_clusters

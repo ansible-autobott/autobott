@@ -3,8 +3,8 @@
 ## Overview
 
 Single-node k3s server that keeps the k3s defaults (Flannel CNI, the built-in NetworkPolicy controller, Traefik),
-except where this document says otherwise: the host firewall is always on, and the admin kubeconfig is readable
-only by root. The role
+except where this document says otherwise: k3s only runs on a private address of a dummy interface (never on a
+public one), the host firewall is the host's choice, and the admin kubeconfig is readable only by root. The role
 installs and maintains the cluster. Deploying apps is the job of a separate repo, autobott-k8s, which only talks to
 the API: this role provides the host side of its access, the admin kubeconfig, the deploy user `kubeans` and a public
 copy of the API server's CA (see "Handoff to deploy tools").
@@ -16,6 +16,33 @@ Client → node :80 / :443 (k3s.http_port / https_port, ServiceLB) → Traefik �
 ```
 
 ## Architecture Decisions
+
+### Private address (`private_address`, `private_interface`)
+
+- k3s only runs on a private address that only the host reaches: `k3s.private_address` (`10.254.254.1`) on the dummy
+  interface `k3s.private_interface` (`k3s0`). There is no public mode: the role fails when `k3s.extra_args` sets
+  `--node-ip` (`-i`), `--advertise-address`, `--bind-address`, `--node-external-ip`, `--flannel-iface` or
+  `--flannel-backend`, or hands `address`, `bind-address`, `advertise-address` or `healthz-bind-address` to the
+  kubelet, the API server or kube-proxy (`--kubelet-arg` and the like; each argument split on spaces first, as the
+  unit joins them). It also fails when the address is not in 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16, or is
+  inside `cluster_cidr` or `service_cidr`.
+- `k3s-private-address.service` (oneshot, before k3s; `k3s.service` requires it) creates the interface and sets the
+  address on every boot, whatever manages the host's network. A new address replaces the old one.
+- k3s uses the address as node IP, advertise address and bind address: the API and supervisor (`6443`) listen only
+  there, the kubelet (`10250`) too (`kubelet-arg: address=`), and kube-proxy's health port on `127.0.0.1`. The admin
+  kubeconfig names `https://<private_address>:6443`.
+- Flannel runs the `host-gw` backend on the dummy interface: a single node needs no overlay, and host-gw opens no
+  socket (VXLAN listens on `8472/udp` on every address).
+- Pods still reach the API: the `kubernetes` Service points at the private address, and the host routes it for them.
+- The address is always in `tls-san`, first. A cluster that moves to it (set up before this) validates itself
+  against its stored serving certificate at start, and hangs in `activating` while that certificate lacks the
+  address; `tls-san` makes k3s issue it again. A moved cluster also keeps Flannel's former VXLAN device `flannel.1`
+  (with `8472/udp` open on the former node IP): the role deletes it.
+- **Not affected:** ServiceLB. Traefik's ports and `servicelb_ports` are iptables redirects for traffic to any
+  address of the node, the public one included, so the apps stay reachable from outside (see "Ingress" below).
+  `kubectl get svc` and the Ingresses show the node's private address as their external address.
+- **Several nodes** (not built): the dummy interface becomes a private network between the nodes, e.g. WireGuard, and
+  host-gw becomes Flannel's `wireguard-native` backend.
 
 ### Ingress: the k3s defaults (Traefik + ServiceLB)
 
@@ -68,7 +95,7 @@ Client → node :80 / :443 (k3s.http_port / https_port, ServiceLB) → Traefik �
 
 ### CNI: the k3s default (Flannel)
 
-- Flannel (VXLAN backend) is the pod network; k3s's embedded NetworkPolicy controller (kube-router) enforces the
+- Flannel (`host-gw` backend on the private interface, see "Private address") is the pod network; k3s's embedded NetworkPolicy controller (kube-router) enforces the
   standard `NetworkPolicy` resources, ingress and egress, e.g. only Traefik may reach an app's pods.
 - Earlier versions of this role replaced Flannel with Calico (2026-11). It was dropped: about 200 MB of memory on the
   single node, a vendored manifest that lagged the Kubernetes version, and no Calico-only feature in use.
@@ -84,13 +111,17 @@ Client → node :80 / :443 (k3s.http_port / https_port, ServiceLB) → Traefik �
   hostPort on application pods.
 - Multiple replicas work naturally since there's no hostPort conflict on application pods.
 
-### Firewall (UFW) is always on
+### Firewall (UFW) is the host's choice
 
-- The k3s role imports `security/firewall` with `run_role_firewall: true`, so enabling k3s turns the firewall on
-  even if the host does not enable it. The API (`6443`), kubelet (`10250`) and Flannel VXLAN (`8472/udp`) are not
-  reachable from outside: the firewall rejects all inbound traffic except the allowed ports.
-- Keep it that way: do not add the host's public name to `k3s.tls_san` or open `6443`. People are meant to reach
-  the API through an SSH tunnel or WireGuard (planned, see the end of this document).
+- k3s does not need the firewall: the API (`6443`) and the kubelet (`10250`) only listen on the private address, and
+  Flannel's host-gw opens no port (see "Private address"). So the host's `run_role_firewall` decides. Earlier
+  versions of this role forced it on (`run_role_firewall: true` on the import), to keep those ports off the
+  internet; hosts that had it forced keep UFW enabled, because the firewall role never disables UFW. Run `ufw
+  disable` by hand to turn it off there.
+- When the host runs the firewall, the k3s role registers the rules below; when it does not, every task of the
+  imported firewall role is skipped.
+- People are meant to reach the API through an SSH tunnel or WireGuard to the private address (planned, see the end
+  of this document), never through a public port.
 - **Not filtered:** ports that k3s publishes with iptables redirects (ServiceLB's: Traefik's 80/443 and
   `servicelb_ports`; NodePorts) are reachable from outside whatever the firewall allows. kube-proxy rewrites them to
   a pod address on arrival (`KUBE-SERVICES` in `nat PREROUTING`) and accepts them in `KUBE-FORWARD`, which runs
@@ -114,10 +145,10 @@ Client → node :80 / :443 (k3s.http_port / https_port, ServiceLB) → Traefik �
   internet. Restricting pod egress needs egress NetworkPolicies.
 - **Limit:** pods → host is any port: a pod can reach every service on the host, also those the firewall keeps
   from the outside. Restricting it needs egress NetworkPolicies too.
-- **Side effect on the host's own traffic:** outgoing traffic is rejected except DNS, HTTP and HTTPS
-  (`firewall_required`), also on hosts that never enabled the firewall themselves. Host services that use other
-  ports stop working until the host's `firewall` settings allow them, e.g. `allowed_outbound_tcp: [587]` for
-  nullmailer (SMTP submission) and `allowed_outbound_udp: [123]` for NTP.
+- **With the firewall on, the host's own traffic:** outgoing traffic is rejected except DNS, HTTP and HTTPS
+  (`firewall_required`). Host services that use other ports stop working until the host's `firewall` settings allow
+  them, e.g. `allowed_outbound_tcp: [587]` for nullmailer (SMTP submission). This is the firewall role's behaviour;
+  k3s no longer brings it to hosts that did not choose the firewall.
 
 ### Upgrades (`k3s.version`)
 
@@ -167,8 +198,8 @@ and makes sure a leaked credential is not automatically full cluster control. Th
 This role installs and maintains the cluster. Deploying apps is the job of autobott-k8s (separate repo,
 `../autobott-k8s`), which only talks to the API: what it needs on the host comes from this role.
 
-- **The admin kubeconfig** `/etc/rancher/k3s/k3s.yaml`, root-only, with the API address (`https://127.0.0.1:6443`)
-  and the API server's CA in it. autobott-k8s uses it as root to create its own account (`autobott`, admin only
+- **The admin kubeconfig** `/etc/rancher/k3s/k3s.yaml`, root-only, with the API address
+  (`https://<private_address>:6443`, see "Private address") and the API server's CA in it. autobott-k8s uses it as root to create its own account (`autobott`, admin only
   inside each app's namespace) and the app namespaces, never to deploy apps: see `../autobott-k8s/roles/k8s/About.md`.
 - **The deploy user `kubeans`:** a system user with no password, no SSH keys, no sudo and `nologin`. Ansible logs in
   as the enrolled user and switches to `kubeans` to apply an app's manifests, with a 1h token of the `autobott`
@@ -180,8 +211,8 @@ This role installs and maintains the cluster. Deploying apps is the job of autob
   so k3s hosts need Debian 13: the role fails early on an older release) and `acl`, which Ansible needs to switch
   from its login user to `kubeans`.
 - **kubectl** at `/usr/local/bin/kubectl` (the k3s symlink).
-- **The API only from the node:** the firewall keeps `6443` closed (see "Firewall" above), so deploy tools run on
-  the node.
+- **The API only from the node:** `6443` only listens on the private address (see "Private address" above), so
+  deploy tools run on the node.
 - **Ingress:** Traefik with its CRDs, IngressClass `traefik`, on `k3s.http_port` / `https_port` (80/443) through
   ServiceLB, with the cluster-wide HTTPS redirect (on by default).
 - **NetworkPolicy**, enforced by k3s's built-in controller, and **Pod Security admission** (built into Kubernetes) for namespaces that
@@ -217,7 +248,8 @@ like root.
 
 | Layer | What it protects |
 |-------|-----------------|
-| UFW (always on) | API, kubelet and VXLAN not reachable from outside |
+| Private address (always) | API and kubelet only listen on an address only the host reaches; no VXLAN port |
+| UFW (the host's choice) | Host services outside k3s; k3s registers its rules when the host runs it |
 | Traefik Ingress rules | Routes only matching hostname/path, not a generic proxy |
 | NetworkPolicies (k3s's built-in controller) | Pod-to-pod isolation, e.g. only Traefik reaches app pods |
 | ClusterIP services | No ports bound on the host for application pods |
@@ -244,14 +276,27 @@ autobott-k8s's `autobott` account are in `../autobott-k8s/roles/k8s/About.md`, w
   - `python3-kubernetes` (30.1) and `acl` are installed;
   - `kubeops` with its home and `/etc/autobott-k8s/` are gone;
   - a second run changed nothing.
+- Private address (2027-01-02, `make vagrant-run VER=13-k3s TAG=k3s` on a running cluster set up with VXLAN on the
+  public node IP, then a full `make vagrant-run VER=13-k3s`):
+  - without `tls-san` for the new address, k3s hung in `activating` ("certificate is valid for … not 10.254.254.1");
+    with it, k3s started and issued the certificate again;
+  - the admin kubeconfig names `https://10.254.254.1:6443`; the node is `Ready` with INTERNAL-IP `10.254.254.1`;
+  - every pod came back (`Running` or `Completed`); `https://auth.k3s.localhost:8446/` answers `200` through the
+    vagrant forward, `http://…:8083/` answers `301`;
+  - `ss -tulpn` shows no k3s, containerd or Flannel socket outside `127.0.0.1` and `10.254.254.1`, once the role
+    deleted the former `flannel.1`;
+  - a second run changed nothing; after a reboot `k3s0` has the address and k3s is active;
+  - a wrong `private_address` (public, inside `cluster_cidr`) or an `extra_args` with `--node-ip` fails before any
+    change.
 
 ## Configuration Reference
 
 | File | Purpose |
 |------|---------|
 | `defaults/main.yaml` | Role variables: version, CIDRs, DNS, Traefik's ports, other ServiceLB ports, HTTPS redirect |
-| `templates/config.yaml.j2` | k3s server config |
-| `templates/k3s.service.j2` | systemd unit |
+| `templates/config.yaml.j2` | k3s server config, with the private address (node IP, bind address, kubelet, Flannel, `tls-san`) |
+| `templates/k3s.service.j2` | systemd unit, requires `k3s-private-address.service` |
+| `templates/k3s-private-address.service.j2` | oneshot unit: the dummy interface with the private address, before k3s |
 | `templates/traefik-config.yaml.j2` | Traefik chart overrides (HelmChartConfig): ports (`http_port`, `https_port`), HTTP → HTTPS redirect (`https_redirect`) |
 
 ## Planned (not implemented): API access for people
@@ -263,12 +308,11 @@ the role yet.
 
 The network step is the first of the two layers (tunnel, WireGuard or both is still open):
 
-- **SSH tunnel:** `ssh -L 16443:127.0.0.1:6443 <host>`, then `https://127.0.0.1:16443` (`127.0.0.1` is already in
-  the API server certificate). Blocked today: `base/linux-basic` sets `AllowTcpForwarding no` for everyone, so it
-  needs a scoped exception, e.g. `Match User <user>` with `AllowTcpForwarding local` and
-  `PermitOpen 127.0.0.1:6443` (forwarding to the API port only).
-- **WireGuard:** enable `base-services/wireguard`, add the host's WireGuard address to `k3s.tls_san`, and add an
-  inbound `6443/tcp` rule on `wg0` to the k3s firewall drop-in (drop-in rules take `interface`).
+- **SSH tunnel:** `ssh -L 16443:<private_address>:6443 <host>` (the API only listens on the private address), then
+  `https://127.0.0.1:16443` (k3s keeps `127.0.0.1` in the API server certificate). Forwarding needs a scoped exception to `AllowTcpForwarding no` of `base/linux-basic`, e.g. its
+  tunnel group (`linux_basic.ssh.tunnel_group_name`) with `PermitOpen <private_address>:6443`.
+- **WireGuard:** enable `base-services/wireguard` and route the private address to the host over `wg0` (the API only
+  listens there), plus an inbound `6443/tcp` rule on `wg0` in the k3s firewall drop-in when the host runs the firewall.
 
 ### Logging in
 

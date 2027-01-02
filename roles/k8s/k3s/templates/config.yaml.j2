@@ -4,9 +4,19 @@ write-kubeconfig-mode: "0600"
 cluster-cidr: "{{ k3s_config.cluster_cidr }}"
 service-cidr: "{{ k3s_config.service_cidr }}"
 cluster-dns: "{{ k3s_config.cluster_dns }}"
-{% if k3s_config.tls_san | length > 0 %}
+# Only on the private address (k3s-private-address.service), never on a public one: see About.md ("Private address")
+node-ip: "{{ k3s_config.private_address }}"
+advertise-address: "{{ k3s_config.private_address }}"
+bind-address: "{{ k3s_config.private_address }}"
+flannel-iface: "{{ k3s_config.private_interface }}"
+flannel-backend: "host-gw"
+kubelet-arg:
+  - "address={{ k3s_config.private_address }}"
+kube-proxy-arg:
+  - "healthz-bind-address=127.0.0.1:10256"
+# The private address first: a cluster that moves to it only starts when its serving certificate already names it
 tls-san:
+  - "{{ k3s_config.private_address }}"
 {% for san in k3s_config.tls_san %}
   - "{{ san }}"
 {% endfor %}
-{% endif %}

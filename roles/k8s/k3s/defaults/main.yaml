@@ -19,7 +19,17 @@ k3s_defaults:
   # version or to go back one.
   version: 1.35.1+k3s1
 
-  # Extra TLS Subject Alternative Names for the API server certificate
+  # The private address k3s runs on, never a public one: the role puts it on a dummy interface of its own
+  # (private_interface, made by k3s-private-address.service before k3s starts), and k3s uses it as node IP, advertise
+  # and bind address of the API (6443), kubelet address (10250) and Flannel interface (host-gw backend, no VXLAN port).
+  # Only the host reaches it, so nothing of k3s listens on the public interface. One IPv4 address without a prefix,
+  # inside 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16 and outside cluster_cidr and service_cidr (the role checks).
+  # Traefik and servicelb_ports are not affected: ServiceLB still publishes them on every address of the node.
+  # See About.md ("Private address").
+  private_address: 10.254.254.1
+  private_interface: k3s0
+
+  # Extra TLS Subject Alternative Names for the API server certificate; the private address is always added
   # Example: ["my-k3s.example.com", "192.168.1.100"]
   tls_san: []
 
@@ -34,6 +44,9 @@ k3s_defaults:
 
   # Extra arguments passed to k3s server
   # Example: ["--node-label=environment=production"]
+  # The role fails on the flags that would move k3s off the private address: --node-ip (-i), --advertise-address,
+  # --bind-address, --node-external-ip, --flannel-iface, --flannel-backend, and address, bind-address,
+  # advertise-address or healthz-bind-address handed to the kubelet, the API server or kube-proxy (--*-arg).
   extra_args: []
 
   # Host ports of Traefik's HTTP (web) and HTTPS (websecure) entrypoints, which ServiceLB publishes on the node.

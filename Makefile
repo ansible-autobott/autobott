@@ -65,7 +65,7 @@ check-tools: ## Verify sops & age are installed; offer to install them if missin
 	done; \
 	echo "All required tools installed."
 
-prepare: check-tools ## Prepare the ansible environment (recreates ./venv if it's incompatible with the current Python)
+prepare: check-tools ## create or update ./venv with ansible and its dependencies
 	@command -v $(PYTHON) >/dev/null 2>&1 || { \
 		echo "Error: '$(PYTHON)' not found; install it or pass PYTHON=..., e.g. 'make prepare PYTHON=python3'." >&2; exit 1; }
 	@cur=$$($(PYTHON) -c 'import sys; print("%d.%d" % sys.version_info[:2])'); \
@@ -109,7 +109,7 @@ export AUTOBOTT_DIR := $(CURDIR)
 
 
 ##@ Run
-enroll: ## run the enroll tag on a specific host; vars: INV, HOST, ANSIBLE_PASS (optional), ANSIBLE_USER
+enroll: ## run the enroll tag on a host; vars: INV, HOST, ANSIBLE_USER, ANSIBLE_PASS
 	@echo "Running with inventory: $(INV)" && \
 	. ./venv/bin/activate && \
 	if [ -z "$(HOST)" ]; then \
@@ -133,7 +133,7 @@ enroll: ## run the enroll tag on a specific host; vars: INV, HOST, ANSIBLE_PASS 
 	  --extra-vars "$$EXTRA_VARS" \
 	  --become autobott.yaml
 
-run: ## run playbook, env Vars: INV=inventory_path, HOST=<host>, TAG=<tag>, PLAYBOOK=<path> (default: the inventory's playbook.yaml, else autobott.yaml)
+run: ## run the playbook; vars: INV, HOST, TAG, PLAYBOOK
 	@if [ -z "$(INV)" ]; then \
 		echo "Error: Missing required parameter 'INV'" >&2; \
 		exit 1; \
@@ -147,7 +147,7 @@ run: ## run playbook, env Vars: INV=inventory_path, HOST=<host>, TAG=<tag>, PLAY
 	echo "Using playbook: $(PLAYBOOK)" && \
 	ansible-playbook -i $(INV) $$TAG_VAL $$HOST_VAL $(PLAYBOOK)
 
-run-verbose: ## run playbook, env Vars: INV=inventory_path, HOST=<host>, TAG=<tag>, PLAYBOOK=<path> (default: the inventory's playbook.yaml, else autobott.yaml)
+run-verbose: ## run the playbook with -vvv; vars: INV, HOST, TAG, PLAYBOOK
 	@if [ -z "$(INV)" ]; then \
 		echo "Error: Missing required parameter 'INV'" >&2; \
 		exit 1; \
@@ -168,7 +168,7 @@ run-verbose: ## run playbook, env Vars: INV=inventory_path, HOST=<host>, TAG=<ta
 # (e.g. 'make run-local TAG=role_docker') takes precedence over the env file.
 RUN_LOCAL_FILE ?= run-local.env
 
-run-local: ## run playbook with INV/HOST/TAG from a git-ignored env file (default: run-local.env)
+run-local: ## run the playbook with INV/HOST/TAG from run-local.env
 	@if [ ! -f "$(RUN_LOCAL_FILE)" ]; then \
 		echo "Error: '$(RUN_LOCAL_FILE)' not found." >&2; \
 		echo "       Create it from the template:  cp run-local.env.example $(RUN_LOCAL_FILE)" >&2; \
@@ -234,7 +234,7 @@ check_secrets_file = if [ ! -f "$(secrets_file)" ]; then \
 		exit 1; \
 	fi
 
-age-key: check-tools ## create the age key for an EXTERNAL inventory (<inv-dir>/sops_key); requires INV (not the in-repo sample), never overwrites
+age-key: check-tools ## create the age key of an external inventory, never overwrites; vars: INV
 	@if [ ! -e "$(INV)" ]; then \
 		echo "Error: inventory '$(INV)' not found — pass INV=<inventory_path>." >&2; exit 1; \
 	fi
@@ -254,33 +254,33 @@ age-key: check-tools ## create the age key for an EXTERNAL inventory (<inv-dir>/
 	@echo "Done. Add this public key to your .sops.yaml recipients:"
 	@grep 'public key:' "$(SOPS_AGE_KEY_FILE)"
 
-seal-secrets: ## first-time encrypt a plaintext secrets.sops.yaml in place (migration); vars: INV=inventory_path, HOST=hostname
+seal-secrets: ## encrypt a plaintext secrets.sops.yaml in place; vars: INV, HOST
 	@if [ ! -e "$(INV)" ]; then echo "Error: inventory '$(INV)' not found (pass INV=<inventory_path>)" >&2; exit 1; fi
 	@if [ -z "$(HOST)" ]; then echo "Error: Missing required parameter 'HOST'" >&2; exit 1; fi
 	@$(check_secrets_file)
 	cd $(sops_key_dir) && sops -e -i host_vars/$(HOST)/secrets.sops.yaml
 
-edit-secrets: ## edit a host's sops secrets in your editor; vars: INV=inventory_path, HOST=hostname
+edit-secrets: ## edit a host's sops secrets in your editor; vars: INV, HOST
 	@if [ ! -e "$(INV)" ]; then echo "Error: inventory '$(INV)' not found (pass INV=<inventory_path>)" >&2; exit 1; fi
 	@if [ -z "$(HOST)" ]; then echo "Error: Missing required parameter 'HOST'" >&2; exit 1; fi
 	@$(check_secrets_file)
 	@if ! sops filestatus "$(secrets_file)" 2>/dev/null | grep -q '"encrypted":true'; then echo "Error: $(secrets_file) is not sops-encrypted — seal it first: make seal-secrets INV=$(INV) HOST=$(HOST)" >&2; exit 1; fi
 	cd $(sops_key_dir) && sops host_vars/$(HOST)/secrets.sops.yaml
 
-edit-secrets-kate: ## edit a host's sops secrets in Kate (blocking GUI editor); vars: INV=inventory_path, HOST=hostname
+edit-secrets-kate: ## edit a host's sops secrets in Kate; vars: INV, HOST
 	@if [ ! -e "$(INV)" ]; then echo "Error: inventory '$(INV)' not found (pass INV=<inventory_path>)" >&2; exit 1; fi
 	@if [ -z "$(HOST)" ]; then echo "Error: Missing required parameter 'HOST'" >&2; exit 1; fi
 	@$(check_secrets_file)
 	@if ! sops filestatus "$(secrets_file)" 2>/dev/null | grep -q '"encrypted":true'; then echo "Error: $(secrets_file) is not sops-encrypted — seal it first: make seal-secrets INV=$(INV) HOST=$(HOST)" >&2; exit 1; fi
 	cd $(sops_key_dir) && EDITOR='kate -b' sops host_vars/$(HOST)/secrets.sops.yaml
 
-view-secrets: ## decrypt & print a host's sops secrets; vars: INV=inventory_path, HOST=hostname
+view-secrets: ## print a host's decrypted sops secrets; vars: INV, HOST
 	@if [ ! -e "$(INV)" ]; then echo "Error: inventory '$(INV)' not found (pass INV=<inventory_path>)" >&2; exit 1; fi
 	@if [ -z "$(HOST)" ]; then echo "Error: Missing required parameter 'HOST'" >&2; exit 1; fi
 	@$(check_secrets_file)
 	cd $(sops_key_dir) && sops -d host_vars/$(HOST)/secrets.sops.yaml
 
-rekey: ## re-encrypt all sops secrets after editing .sops.yaml recipients; vars: INV=inventory_path
+rekey: ## re-encrypt all sops secrets after a .sops.yaml change; vars: INV
 	@if [ ! -e "$(INV)" ]; then echo "Error: inventory '$(INV)' not found (pass INV=<inventory_path>)" >&2; exit 1; fi
 	cd $(sops_key_dir) && find host_vars -name 'secrets.sops.yaml' -exec sops updatekeys -y {} \;
 
@@ -298,7 +298,7 @@ fix-ssh-key-perm:
 	@echo "changing permissions of key: $(ROOT_DIR)/vagrant/autobott-key"
 	@chmod 600  $(ROOT_DIR)/vagrant/autobott-key
 
-vagrant-up: fix-ssh-key-perm ## start the vagrant environment and bootstrap provisioning, vars: VER=<13|13-k3s> (default 13)
+vagrant-up: fix-ssh-key-perm ## start a vagrant VM and enroll it; vars: VER=13|13-k3s
 	@source ./venv/bin/activate && cd vagrant && vagrant up ansible-autobott2-linux-debian-$(VER)
 
 .PHONY: check-vagrant-running
@@ -310,7 +310,7 @@ check-vagrant-running: # fail early (with a clear message) if the target VM (VER
 		exit 1; \
 	fi
 
-vagrant-run: check-vagrant-running ## run playbook on vagrant, vars: TAG=<tag> (default all), VER=<13|13-k3s> (default 13), EXTRA_ARGS=<args> (e.g. "--check --diff")
+vagrant-run: check-vagrant-running ## run the playbook on vagrant; vars: TAG, VER=13|13-k3s, EXTRA_ARGS
 	@ssh-add ./vagrant/autobott-key # used in sftp connections
 	@mkdir -p logs
 	@. ./venv/bin/activate && \
@@ -333,7 +333,7 @@ vagrant-run: check-vagrant-running ## run playbook on vagrant, vars: TAG=<tag> (
 		$$TAG_VAL $(EXTRA_ARGS) 2>&1 | tee >(sed 's/\x1b\[[0-9;]*m//g' | awk '/^TASK \[/{task=$$0; in_dep=0; next} /\[DEPRECATION WARNING\]/{print task; in_dep=1; print; next} in_dep && /^(ok:|changed:|skipping:|failed:|PLAY )/{in_dep=0} in_dep{print; next} /^changed:/{print task; print}' > "$$LOG_FILE"); \
 	wait
 
-vagrant-run-verbose: ## run playbook on vagrant in verbose mode, vars: TAG=<tag>, VER=<13|13-k3s> (default 13), EXTRA_ARGS=<args>
+vagrant-run-verbose: ## run the playbook on vagrant with -vvv; vars: TAG, VER, EXTRA_ARGS
 	@ssh-add ./vagrant/autobott-key # used in sftp connections
 	@. ./venv/bin/activate && \
 	if [ -n "$$TAG" ]; then \
@@ -350,7 +350,7 @@ vagrant-run-verbose: ## run playbook on vagrant in verbose mode, vars: TAG=<tag>
 		-l ansible-autobott2-linux-debian-$(VER) \
 		$$TAG_VAL $(EXTRA_ARGS)
 
-vagrant-run-short: ## run short playbook on vagrant: only run tags that generally require updates or config changes, vars: VER=<13|13-k3s> (default 13)
+vagrant-run-short: ## run only the tags that often change, on vagrant; vars: VER
 	@ssh-add ./vagrant/autobott-key # used in sftp connections
 	@. ./venv/bin/activate && \
 	ansible-playbook autobott.yaml \
@@ -406,7 +406,7 @@ check-autobott-version:
 	fi
 
 .PHONY: tag
-tag: check-branch check-git-clean check-autobott-version ## tag a release and push it; the release workflow then publishes it on GitHub. Usage: make tag version="v1.2.3"
+tag: check-branch check-git-clean check-autobott-version ## tag a release and push it; usage: make tag version=v1.2.3
 	@[ "${version}" ] || ( echo ">> version is not set, usage: make tag version=\"v1.2.3\" "; exit 1 )
 	@git tag -d $(version) || true
 	@git tag -a $(version) -m "Release version: $(version)"

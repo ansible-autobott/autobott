@@ -62,7 +62,6 @@
     - servarr/romm
 
     # ===============  Web  =============== #
-    - webservices/radicale
     - webservices/aether
 
     # docker compose based

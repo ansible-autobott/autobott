@@ -9,7 +9,7 @@ AutoBott automates the installation and configuration of a full self-hosted stac
 - Web stack: Caddy, PHP-FPM, Authelia
 - Monitoring: node_exporter, Monit
 - Media: RomM
-- Productivity: Docmost, Aether, Dashi, Etnafinance, Radicale
+- Productivity: Docmost, Aether, Dashi, Etnafinance
 - Kubernetes (k3s): the servarr stack, Transmission, Jellyfin, Immich, monitoring, shared MariaDB/PostgreSQL, ...
   (the native roles of these services were removed)
 - Desktop: KDE, developer tools, desktop apps
@@ -136,7 +136,7 @@ roles/
   security/      # lynis, malwarescan, crowdsec, firewall
   web-base/      # php-fpm, caddy, authelia, vhosts
   monitoring/    # node_exporter, monit
-  webservices/   # docmost, etnafinance, radicale, aether, dashi
+  webservices/   # docmost, etnafinance, aether, dashi
   servarr/       # romm
   desktop/       # linux-desktop, linux-kde, vbox-guest, gui-apps, vscodium
   tools/         # cli-apps, dev-node, dev-go, dev-java, dev-k8s, dev-ai, dev-generic

@@ -233,7 +233,6 @@ noted below.
 | base/smartd (nanoSmart) | `smartd_defaults.nanoSmart.version` | `gh api repos/ansible-autobott/nanoSmart/releases/latest --jq .tag_name` | as-is (**with** `v`) |
 | base-services/goback | `goback_defaults.version` | `gh api repos/andresbott/goback/releases/latest --jq .tag_name` | strip `v` |
 | base-services/borgmatic (pip) | `borgmatic_defaults.version` | `curl -s https://pypi.org/pypi/borgmatic/json \| jq -r .info.version` | as-is |
-| webservices/radicale (pip) | `radicale_defaults.version` | `curl -s https://pypi.org/pypi/radicale/json \| jq -r .info.version` | as-is |
 | tools/cli-apps (yt-dlp) | `ytdlp_defaults.version` | `gh api repos/yt-dlp/yt-dlp/releases/latest --jq .tag_name` | as-is (date tag, e.g. `2026.12.12`) |
 | tools/dev-ai (mcp-inspector, npm) | `mcp_inspector_default_version` | `npm view @modelcontextprotocol/inspector version` | as-is |
 | webservices/docmost (docker, digest) | `docmost_defaults.version` | `gh api repos/docmost/docmost/releases/latest --jq .tag_name` | strip `v`, then append `@<digest>` (see below) |

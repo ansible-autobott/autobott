@@ -77,26 +77,6 @@ vhosts:
     enabled: true
     comment: "main proxied services"
     servers:
-      # Radicale ============================
-      - enabled: true
-        domains:
-          - "http://radicale.localhost:8080"
-          - "https://radicale.localhost:8443"
-        type: "proxy"
-        proxy_url: "http://127.0.0.1:5232"
-        # Radicale requires the header X-Remote-User
-        proxy_lines:
-          - 'header_up X-Remote-User "{http.auth.user.id}"'
-
-        authentication: true
-        htpasswd_file_users:
-          - user: demo
-            pass: "demo"
-            enabled: true
-          - user: admin
-            pass: "admin"
-            enabled: true
-
       # Docmost ============================
       - enabled: true
         domains:

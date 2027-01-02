@@ -17,7 +17,7 @@ Minimal desktop functionality is also provided.
     * samba (windows shared folders)
 * backup with borg and borgmatic
 * monitoring: node_exporter and monit
-* media: installation of jellyfin and romm
+* media: installation of romm
 * productivity: Docmost wiki
 * Kubernetes: a single-node k3s cluster, and apps deployed onto it (`roles/k8s`):
     * each app in its own namespace, with Pod Security enforced; `state: absent` removes an app (its data stays)

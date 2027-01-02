@@ -109,14 +109,6 @@ vhosts:
     enabled: true
     comment: "servarr services"
     servers:
-      # Jellyfin ============================
-      - enabled: true
-        domains:
-          - "http://jellyfin.localhost:8080"
-          - "https://jellyfin.localhost:8443"
-        type: "proxy"
-        proxy_url: "http://127.0.0.1:8096"
-
       # Romm =============================
       - enabled: true
         domains:

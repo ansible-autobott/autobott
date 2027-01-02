@@ -70,9 +70,6 @@
     - webservices/docmost
     - webservices/etnafinance
 
-    # servar related
-    - servarr/jellyfin
-
     # ===============  Other services  =============== #
     - games/minecraft
 

@@ -8,10 +8,10 @@ AutoBott automates the installation and configuration of a full self-hosted stac
 - Base system hardening, ZFS, VPN (WireGuard/Tailscale), backup (Borg/Borgmatic)
 - Web stack: Caddy, PHP-FPM, Authelia
 - Monitoring: node_exporter, Monit
-- Media: Jellyfin, RomM
+- Media: RomM
 - Productivity: Docmost, Aether, Dashi, Etnafinance, Radicale
-- Kubernetes (k3s): the servarr stack, Transmission, Immich, monitoring, shared MariaDB/PostgreSQL, ... (the native
-  roles of these services were removed)
+- Kubernetes (k3s): the servarr stack, Transmission, Jellyfin, Immich, monitoring, shared MariaDB/PostgreSQL, ...
+  (the native roles of these services were removed)
 - Desktop: KDE, developer tools, desktop apps
 
 ## Documentation
@@ -137,7 +137,7 @@ roles/
   web-base/      # php-fpm, caddy, authelia, vhosts
   monitoring/    # node_exporter, monit
   webservices/   # docmost, etnafinance, radicale, aether, dashi
-  servarr/       # jellyfin, romm
+  servarr/       # romm
   desktop/       # linux-desktop, linux-kde, vbox-guest, gui-apps, vscodium
   tools/         # cli-apps, dev-node, dev-go, dev-java, dev-k8s, dev-ai, dev-generic
   games/         # minecraft
@@ -218,7 +218,7 @@ Layout: `defaults/main.yaml`, `tasks/main.yaml`, `templates/` (one manifest per 
 Key rules:
 Key rules:
 - **Every variable starts with `k8s_`**: the host roles read `run_role_<name>` / `<name>` from the same
-  `host_vars`, so an unprefixed `run_role_jellyfin` here would also switch on the bare-OS `servarr/jellyfin`
+  `host_vars`, so an unprefixed `run_role_docmost` here would also switch on the bare-OS `webservices/docmost`
 - **Role boundaries** (checked by `make lint`, `scripts/role_boundaries.py`): a role reads only the names it defines
   itself (defaults, facts, registered results, task vars), the shared settings of `vars/k8s.yaml`
   (`k8s_config`, `k8s_admin_access`, ...), and what the helpers of `foundation/_helpers` it imports define (the

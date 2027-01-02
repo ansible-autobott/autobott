@@ -1,0 +1,157 @@
+{% set s = k8s_backup_settings %}
+{% set config = '--config /etc/backup/config.yaml' %}
+{#
+  One Job per schedule, never two at once. The Job's pod first breaks the locks a killed run left (each pod has a new
+  host id, so borg never clears them itself; safe: one writer per repository and cache), then makes the repositories
+  that don't exist yet (repo-create exits 0 on an existing one), then runs borgmatic's default actions: create, prune,
+  compact and check (at check_frequency). The steps are joined with ';', not '&&': a repository that can't be reached
+  must not stop the backup to the others, and the pod ends with borgmatic's exit code (exec). It runs as the app's uid, so it reads the claims without fsGroup (which would chown the app's data).
+#}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: backup
+  labels:
+    app.kubernetes.io/managed-by: autobott-k8s
+    autobott-k8s/backup: "true"
+spec:
+  schedule: {{ s.schedule | string | to_json }}
+{% if k8s_config.timezone %}
+  timeZone: {{ k8s_config.timezone | to_json }}
+{% endif %}
+  concurrencyPolicy: Forbid
+  # A run missed by more than an hour (node down) waits for the next one
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: autobott-k8s
+        autobott-k8s/backup: "true"
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: {{ s.timeout | int }}
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: backup
+{% if k8s_backup_mariadb_names | length > 0 %}
+            # The shared MariaDB only lets in the pods that carry this label
+            autobott-k8s/mariadb-client: "true"
+{% endif %}
+{% if k8s_backup_postgres_names | length > 0 %}
+            # The shared PostgreSQL only lets in the pods that carry this label
+            autobott-k8s/postgres-client: "true"
+{% endif %}
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: {{ k8s_backup_uid | int }}
+            runAsGroup: {{ k8s_backup_gid | int }}
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: borgmatic
+              image: {{ k8s_config.backup.image }}
+              command:
+                - /bin/sh
+                - -c
+                - >-
+                  borgmatic {{ config }} break-lock;
+                  borgmatic {{ config }} repo-create --encryption {{ s.encryption }};
+                  exec borgmatic {{ config }} --verbosity 1 --stats
+              env:
+                # Read by config.yaml as ${BORG_PASSPHRASE_VALUE}
+                - name: BORG_PASSPHRASE_VALUE
+                  valueFrom:
+                    secretKeyRef:
+                      name: backup
+                      key: passphrase
+{% if k8s_config.timezone %}
+                # The archive names' time
+                - name: TZ
+                  value: {{ k8s_config.timezone | to_json }}
+{% endif %}
+{# The database helpers' Secrets, read by config.yaml as ${MARIADB_<i>_*} and ${POSTGRES_<i>_*} #}
+{% for name in k8s_backup_mariadb_names %}
+{%   set i = loop.index0 %}
+{%   for key in ['HOST', 'USER', 'PASSWORD'] %}
+                - name: MARIADB_{{ i }}_{{ key }}
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ name }}-mariadb
+                      key: MARIADB_{{ key }}
+{%   endfor %}
+{% endfor %}
+{% for name in k8s_backup_postgres_names %}
+{%   set i = loop.index0 %}
+{%   for key in ['HOST', 'USER', 'PASSWORD'] %}
+                - name: POSTGRES_{{ i }}_{{ key }}
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ name }}-postgres
+                      key: POSTGRES_{{ key }}
+{%   endfor %}
+{% endfor %}
+              resources: {{ s.resources | to_json }}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop:
+                    - ALL
+              volumeMounts:
+                - name: config
+                  mountPath: /etc/backup/config.yaml
+                  subPath: config.yaml
+                  readOnly: true
+                # ssh needs a passwd entry for the uid
+                - name: config
+                  mountPath: /etc/passwd
+                  subPath: passwd
+                  readOnly: true
+                - name: secret
+                  mountPath: /etc/backup/secret
+                  readOnly: true
+{% for claim in k8s_backup_claims %}
+                - name: data-{{ loop.index0 }}
+                  mountPath: /data/{{ claim }}
+                  readOnly: true
+{% endfor %}
+                # borg's cache, config and security files, and borgmatic's state (the last check's time)
+                - name: backup-cache
+                  mountPath: /state
+{% for volume in k8s_backup_volumes if volume.name != 'backup-cache' %}
+                - name: {{ volume.name }}
+                  mountPath: /repos/{{ volume.name | regex_replace('^backup-repo-', '') }}
+{% endfor %}
+                # HOME and borgmatic's runtime folder, where it streams the database dumps to borg
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: config
+              configMap:
+                name: backup
+            - name: secret
+              secret:
+                secretName: backup
+                # 0444, owned by root: ssh takes a key that others can read when the key isn't the user's own
+                defaultMode: 292
+{% for claim in k8s_backup_claims %}
+            - name: data-{{ loop.index0 }}
+              persistentVolumeClaim:
+                claimName: {{ claim }}
+                readOnly: true
+{% endfor %}
+{% for volume in k8s_backup_volumes %}
+            - name: {{ volume.name }}
+              persistentVolumeClaim:
+                claimName: {{ volume.name }}
+{% endfor %}
+            - name: tmp
+              emptyDir: {}

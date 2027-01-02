@@ -1,0 +1,132 @@
+---
+# ============================================================================================================
+# Backup helper, first step: the host folders of the backup, for the volumes helper
+# ============================================================================================================
+# No API call: sets k8s_backup_volumes, the entries the role adds to its k8s_volumes_list. [] when the backup is off
+# (so the volumes helper deletes the PVs of an earlier backup; the host folders stay). On: the cache,
+# <k8s.backup.cache_dir>/<namespace>, and each local repository's folder, <path>/<namespace>, owned by the backup's
+# uid. An ssh:// repository has no host folder.
+#
+# The backup's settings are checked here (when the backup is on), not in tasks/main.yaml: this file runs before the
+# volumes helper, so a wrong setting fails the run before any host folder or PersistentVolume exists. Hence every
+# role imports it first, also without a local repository (the cache is a host folder too). tasks/main.yaml imports it
+# again and only adds the checks of its own inputs (claims, databases). See the header of tasks/main.yaml.
+- name: Fail if the backup settings are not valid
+  when: k8s_backup_settings.enabled | bool
+  vars:
+    k8s_backup_dns_label: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?\Z'
+    k8s_backup_repos: "{{ k8s_backup_settings.repositories | default([], true) }}"
+    k8s_backup_ssh_paths: >-
+      {{ k8s_backup_repos | selectattr('path', 'defined') | map(attribute='path') | map('string')
+         | select('match', 'ssh://') | list }}
+  block:
+    - name: Fail if the namespace is not a DNS label
+      ansible.builtin.assert:
+        that:
+          - k8s_backup_namespace is match('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\Z')
+        fail_msg: "k8s_backup_namespace must be the namespace to back up, a DNS label (got '{{ k8s_backup_namespace }}')."
+        quiet: true
+
+    - name: Fail if the repositories are not valid
+      ansible.builtin.assert:
+        that:
+          - k8s_backup_repos is sequence and k8s_backup_repos is not string and k8s_backup_repos is not mapping
+          - k8s_backup_repos | length > 0
+          - k8s_backup_repos | reject('mapping') | list | length == 0
+          - k8s_backup_repos | rejectattr('label', 'defined') | list | length == 0
+          - k8s_backup_repos | rejectattr('path', 'defined') | list | length == 0
+          - k8s_backup_labels | reject('match', k8s_backup_dns_label) | list | length == 0
+          - k8s_backup_labels | map('length') | select('gt', 40) | list | length == 0
+          - k8s_backup_labels | unique | length == k8s_backup_labels | length
+          - >-
+            k8s_backup_paths | reject('match', '/')
+            | reject('match', '^ssh://[^@/\s]+@[^/:\s]+(:[0-9]+)?/\S+$') | list | length == 0
+        fail_msg: >-
+          The backup of {{ k8s_backup_namespace }}: backup.repositories must be a list of at least one repository, each
+          with a label (a unique DNS label of up to 40 characters: lowercase letters, digits and '-') and a path (an
+          absolute host folder, or ssh://user@host[:port]/path, the path never empty: '.' is the login's home), e.g. [{label: local, path: /srv/backups}], got
+          {{ k8s_backup_repos | to_json }}.
+        quiet: true
+      vars:
+        k8s_backup_labels: >-
+          {{ k8s_backup_repos | select('mapping') | map(attribute='label', default='') | map('string') | list }}
+        k8s_backup_paths: >-
+          {{ k8s_backup_repos | select('mapping') | map(attribute='path', default='') | map('string') | list }}
+
+    # The messages never show the secrets
+    - name: Fail if the passphrase is not set
+      ansible.builtin.assert:
+        that:
+          - k8s_backup_settings.passphrase | default('', true) | string | length > 0
+        fail_msg: >-
+          The backup of {{ k8s_backup_namespace }}: set backup.passphrase in the inventory secrets (the archives can't
+          be read without it: keep a copy outside the host).
+        quiet: true
+
+    - name: Fail if an SSH repository has no key or no known hosts
+      when: k8s_backup_ssh_paths | length > 0
+      ansible.builtin.assert:
+        that:
+          - k8s_backup_settings.ssh_key | default('', true) | string | trim | length > 0
+          - k8s_backup_known_hosts_lines | length > 0
+          - k8s_backup_known_hosts_lines | reject('match', '^\S+\s+\S+\s+[A-Za-z0-9+/]+={0,3}(\s.*)?\Z') | list | length == 0
+        fail_msg: >-
+          The backup of {{ k8s_backup_namespace }} has an ssh:// repository: set backup.ssh_key (a private key, in the
+          inventory secrets) and backup.known_hosts (the server's host keys: ssh-keyscan -p <port> <host>), every
+          line of it '<host> <key type> <base64 key>' (a comment line starts with '#'; a placeholder is not a key).
+        quiet: true
+      vars:
+        k8s_backup_known_hosts_lines: >-
+          {{ (k8s_backup_settings.known_hosts | default('', true) | string).splitlines() | map('trim')
+             | reject('equalto', '') | reject('match', '#') | list }}
+
+    - name: Fail if the schedule, the encryption, the retention or the limits are not valid
+      ansible.builtin.assert:
+        that:
+          - k8s_backup_settings.schedule | string | trim is match('^\S+(\s+\S+){4}\Z')
+          - k8s_backup_settings.encryption in ['repokey', 'repokey-blake2', 'authenticated', 'authenticated-blake2']
+          - k8s_backup_settings.retention is mapping
+          - k8s_backup_settings.retention.values() | map('int') | select('gt', 0) | list | length > 0
+          - k8s_backup_settings.timeout | string is match('^[1-9][0-9]*\Z')
+          - k8s_backup_settings.exclude_patterns | default([], true) is sequence
+          - k8s_backup_settings.exclude_patterns | default([], true) is not string
+          - >-
+            not k8s_backup_settings.healthchecks_url
+            or k8s_backup_settings.healthchecks_url | string is match('^https://[^/:\s]+(/\S*)?\Z')
+        fail_msg: >-
+          The backup of {{ k8s_backup_namespace }}: backup.schedule must be a cron schedule of five fields (got
+          '{{ k8s_backup_settings.schedule }}'), backup.encryption one of repokey, repokey-blake2, authenticated,
+          authenticated-blake2 (got '{{ k8s_backup_settings.encryption }}'), backup.retention keep at least one archive
+          (got {{ k8s_backup_settings.retention | to_json }}), backup.timeout a number of seconds (got
+          '{{ k8s_backup_settings.timeout }}'), backup.exclude_patterns a list, and backup.healthchecks_url empty or an
+          https:// URL on port 443 (it is {{ 'set' if k8s_backup_settings.healthchecks_url else 'not set' }}; the URL
+          carries a secret, so it is not shown).
+        quiet: true
+
+    - name: Fail if the uid or the gid is not valid
+      ansible.builtin.assert:
+        that:
+          - k8s_backup_uid | string is match('^[1-9][0-9]*\Z')
+          - k8s_backup_gid | string is match('^[1-9][0-9]*\Z')
+        fail_msg: >-
+          The backup of {{ k8s_backup_namespace }}: k8s_backup_uid and k8s_backup_gid must be numbers of 1 or more (got
+          '{{ k8s_backup_uid }}', '{{ k8s_backup_gid }}').
+        quiet: true
+
+- name: Set the host folders of the backup of {{ k8s_backup_namespace }}
+  ansible.builtin.set_fact:
+    k8s_backup_volumes: >-
+      {%- set ns = namespace(volumes=[]) -%}
+      {%- if k8s_backup_settings.enabled | bool -%}
+      {%-   set ns.volumes = [{'name': 'backup-cache',
+                               'path': k8s_config.backup.cache_dir | regex_replace('/+$', '') ~ '/' ~ k8s_backup_namespace,
+                               'owner': k8s_backup_uid | string, 'group': k8s_backup_gid | string, 'mode': '0700'}] -%}
+      {%-   for repo in k8s_backup_settings.repositories | default([], true)
+                if repo is mapping and repo.path | default('') | string is match('/') -%}
+      {%-     set ns.volumes = ns.volumes + [{'name': 'backup-repo-' ~ repo.label,
+                                              'path': repo.path | regex_replace('/+$', '') ~ '/' ~ k8s_backup_namespace,
+                                              'owner': k8s_backup_uid | string, 'group': k8s_backup_gid | string,
+                                              'mode': '0700'}] -%}
+      {%-   endfor -%}
+      {%- endif -%}
+      {{ ns.volumes }}

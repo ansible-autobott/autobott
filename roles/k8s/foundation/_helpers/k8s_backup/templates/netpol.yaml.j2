@@ -1,0 +1,70 @@
+{#
+  The backup pod serves nothing: no ingress rule lets anything in (not ingress: [], which the API server drops:
+  server-side apply would change it again on every run). It reaches DNS, the shared databases it dumps, the SSH
+  repositories' hosts and the ping URL, nothing else. k8s_backup_ssh_ports comes from tasks/main.yaml.
+#}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: backup
+  labels:
+    app.kubernetes.io/managed-by: autobott-k8s
+    autobott-k8s/backup: "true"
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: backup
+  policyTypes:
+    - Ingress
+    - Egress
+  egress:
+    # DNS
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+{% if k8s_backup_mariadb_names | length > 0 %}
+    # The shared MariaDB
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ k8s_config.mariadb.namespace }}
+      ports:
+        - port: 3306
+{% endif %}
+{% if k8s_backup_postgres_names | length > 0 %}
+    # The shared PostgreSQL
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ k8s_config.postgres.namespace }}
+      ports:
+        - port: 5432
+{% endif %}
+{% if k8s_backup_ssh_ports | length > 0 %}
+    # The hosts of the ssh:// repositories, anywhere (a borg server on the local network too)
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+      ports:
+{%   for port in k8s_backup_ssh_ports %}
+        - port: {{ port }}
+{%   endfor %}
+{% endif %}
+{% if k8s_backup_settings.healthchecks_url %}
+    # The ping URL (HTTPS)
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+      ports:
+        - port: 443
+{% endif %}

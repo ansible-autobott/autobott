@@ -81,6 +81,54 @@ k8s_vhosts_defaults:
     # The most PHP workers at once
     pm_max_children: 5
 
+  # The backup of each tenant's folder (the volume data) and databases, a borgmatic CronJob in its namespace (the
+  # k8s_backup helper, roles/k8s/foundation/_helpers/k8s_backup). Off by default. Each tenant can override any field
+  # (tenants.<name>.backup, merged over these; a list, repositories, is replaced whole). Give each tenant a
+  # passphrase of its own: the tenants are other people, and the passphrase opens their archives.
+  #   enabled          false: no backup, and the helper deletes what an earlier run made (the host folders stay)
+  #   schedule         cron schedule of the CronJob (five fields), in k8s.timezone (UTC when empty)
+  #   repositories     where the archives go, a list of {label, path}. label: a DNS label of up to 40 characters, unique.
+  #                    path: an absolute host folder (a local repository), or ssh://user@host[:port]/path (a borg
+  #                    server). The repository of the tenant is <path>/vhost-<tenant>, e.g.
+  #                      [{label: local, path: /srv/backups}, {label: offsite, path: "ssh://borg@host/."}]
+  #   passphrase       the repositories' passphrase (inventory secrets). Keep it: the archives can't be read without it
+  #   ssh_key          private SSH key for the ssh:// repositories (inventory secrets); required with one
+  #   known_hosts      known_hosts lines of the SSH hosts (ssh-keyscan -p <port> <host>); required with an ssh://
+  #                    repository: the host key is always checked
+  #   encryption       borg's encryption mode for a new repository
+  #   retention        the archives to keep: keep_daily, keep_weekly, keep_monthly, keep_yearly (0: none of that kind)
+  #   check_frequency  how often borg checks each repository, e.g. "4 weeks"
+  #   exclude_patterns borg patterns of files to leave out, by their path in the pod: the folder is /data/data,
+  #                    e.g. ["/data/data/cache"]
+  #   healthchecks_url optional https:// URL (port 443: the NetworkPolicy lets no other out) pinged at each run's
+  #                    start, end and failure (healthchecks.io); empty: none
+  #   timeout          seconds a run may take, then Kubernetes stops it (the Job's activeDeadlineSeconds)
+  #   resources        requests and limits of the backup container. The tenant's quota counts them: a quota that
+  #                    limits requests.cpu or limits.memory needs them set here
+  backup:
+    enabled: false
+    schedule: "0 3 * * 0"
+    repositories: []
+    passphrase: ""
+    ssh_key: ""
+    known_hosts: ""
+    encryption: repokey-blake2
+    retention:
+      keep_daily: 0
+      keep_weekly: 4
+      keep_monthly: 6
+      keep_yearly: 1
+    check_frequency: 4 weeks
+    exclude_patterns: []
+    healthchecks_url: ""
+    timeout: 21600
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        memory: 1Gi
+
   # The tenants, by name. The name is the tenant's namespace, and the name of its databases and logins: a DNS label
   # (lowercase letters, digits and -), not one of the database servers' own logins (postgres, app, streaming_replica,
   # root, mysql, mariadb, mariadb.sys), and not the namespace of another role. Each tenant takes the fields
@@ -114,5 +162,7 @@ k8s_vhosts_defaults:
   #   resources          default the role's resources
   #   quota              default the role's quota
   #   php                default the role's php settings, each overridable
+  #   backup             default the role's backup settings, each overridable: a tenant turns its own backup on with
+  #                      backup: {enabled: true, repositories: [...], passphrase: "{{ secrets... }}"}
   # mariadb, postgres and sftp.enabled are true or false without quotes.
   tenants: {}

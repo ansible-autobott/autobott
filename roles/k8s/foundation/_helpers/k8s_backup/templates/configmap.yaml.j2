@@ -1,0 +1,73 @@
+{% set s = k8s_backup_settings %}
+{#
+  borgmatic's configuration, built as data and written with to_nice_yaml. No secret in it: borgmatic reads them from
+  the pod's environment (${VAR}), which takes them from the Secret backup and from the database Secrets
+  (cronjob.yaml.j2). The archive name is fixed: borgmatic's default starts with the hostname, which changes with every
+  pod, and it only lists, prunes and restores the archives of the current one.
+#}
+{% set ns = namespace(repositories=[], mariadb=[], postgres=[]) %}
+{% for repo in s.repositories %}
+{%   set path = (repo.path | regex_replace('/+$', '') ~ '/' ~ k8s_backup_namespace) if repo.path is match('ssh://')
+               else '/repos/' ~ repo.label %}
+{%   set ns.repositories = ns.repositories + [{'path': path, 'label': repo.label, 'encryption': s.encryption}] %}
+{% endfor %}
+{# The database Secrets' keys, as the pod's environment MARIADB_<i>_* and POSTGRES_<i>_* #}
+{% for name in k8s_backup_mariadb_names %}
+{%   set ns.mariadb = ns.mariadb + [{'name': name | string,
+                                     'hostname': '${MARIADB_' ~ loop.index0 ~ '_HOST}',
+                                     'username': '${MARIADB_' ~ loop.index0 ~ '_USER}',
+                                     'password': '${MARIADB_' ~ loop.index0 ~ '_PASSWORD}',
+                                     'options': '--ssl --skip-ssl-verify-server-cert'}] %}
+{% endfor %}
+{% for name in k8s_backup_postgres_names %}
+{%   set ns.postgres = ns.postgres + [{'name': name | string,
+                                       'hostname': '${POSTGRES_' ~ loop.index0 ~ '_HOST}',
+                                       'username': '${POSTGRES_' ~ loop.index0 ~ '_USER}',
+                                       'password': '${POSTGRES_' ~ loop.index0 ~ '_PASSWORD}',
+                                       'ssl_mode': 'require',
+                                       'format': 'custom'}] %}
+{% endfor %}
+{% set config = {'repositories': ns.repositories,
+                 'encryption_passphrase': '${BORG_PASSPHRASE_VALUE}',
+                 'relocated_repo_access_is_ok': true,
+                 'archive_name_format': k8s_backup_namespace ~ '-{now:%Y-%m-%dT%H:%M:%S.%f}',
+                 'checks': [{'name': 'repository', 'frequency': s.check_frequency | string}]} %}
+{% if k8s_backup_claims | length > 0 %}
+{%   set config = config | combine({'source_directories': k8s_backup_claims | map('regex_replace', '^', '/data/') | list}) %}
+{% endif %}
+{# A kind set to 0 is left out: borg keeps none of it #}
+{% set ns.retention = {} %}
+{% for key, value in s.retention | dictsort if value | int > 0 %}
+{%   set ns.retention = ns.retention | combine({key: value | int}) %}
+{% endfor %}
+{% set config = config | combine(ns.retention) %}
+{% if k8s_backup_ssh | bool %}
+{%   set config = config | combine({'ssh_command': 'ssh -i /etc/backup/secret/ssh_key'
+                                                   ~ ' -o UserKnownHostsFile=/etc/backup/secret/known_hosts'
+                                                   ~ ' -o StrictHostKeyChecking=yes -o BatchMode=yes'}) %}
+{% endif %}
+{% if s.exclude_patterns | default([], true) | length > 0 %}
+{%   set config = config | combine({'exclude_patterns': s.exclude_patterns | map('string') | list}) %}
+{% endif %}
+{% if s.healthchecks_url %}
+{%   set config = config | combine({'healthchecks': {'ping_url': s.healthchecks_url | string}}) %}
+{% endif %}
+{% if ns.mariadb %}
+{%   set config = config | combine({'mariadb_databases': ns.mariadb}) %}
+{% endif %}
+{% if ns.postgres %}
+{%   set config = config | combine({'postgresql_databases': ns.postgres}) %}
+{% endif %}
+---
+# borgmatic's configuration (config.yaml, mounted at /etc/backup/config.yaml) and the passwd line of the backup's uid
+# (mounted over /etc/passwd: ssh refuses to run for a uid without one). Made by the backup helper, k8s_backup.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: backup
+  labels:
+    app.kubernetes.io/managed-by: autobott-k8s
+    autobott-k8s/backup: "true"
+data:
+  config.yaml: {{ config | to_nice_yaml(indent=2, width=1000) | to_json }}
+  passwd: {{ ('backup:x:' ~ k8s_backup_uid ~ ':' ~ k8s_backup_gid ~ '::/tmp/home:/sbin/nologin\n') | to_json }}

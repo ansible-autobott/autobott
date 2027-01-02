@@ -116,17 +116,30 @@
             k8s_namespace_owner: docmost
             k8s_namespace_pod_security: "{{ k8s_docmost_config.pod_security }}"
 
+        # Checks the backup settings before any host folder exists, and gives k8s_backup_volumes (the backup's cache and
+        # local repositories).
+        - name: The host folders of the backup
+          ansible.builtin.import_role:
+            name: k8s_backup
+            tasks_from: volumes
+          vars:
+            k8s_backup_namespace: "{{ k8s_docmost_config.namespace }}"
+            k8s_backup_settings: "{{ k8s_docmost_config.backup }}"
+            k8s_backup_uid: "{{ k8s_docmost_config.uid }}"
+            k8s_backup_gid: "{{ k8s_docmost_config.gid }}"
+
         - name: Reserve the host directory of the app as a PersistentVolume
           ansible.builtin.import_role:
             name: k8s_volumes
           vars:
             k8s_volumes_namespace: "{{ k8s_docmost_config.namespace }}"
-            k8s_volumes_list:
-              - name: storage
-                path: "{{ k8s_docmost_config.data_dir }}"
-                owner: "{{ k8s_docmost_config.uid }}"
-                group: "{{ k8s_docmost_config.gid }}"
-                mode: "0750"
+            k8s_volumes_list: >-
+              {{ [{'name': 'storage',
+                   'path': k8s_docmost_config.data_dir,
+                   'owner': k8s_docmost_config.uid,
+                   'group': k8s_docmost_config.gid,
+                   'mode': '0750'}]
+                 + k8s_backup_volumes }}
 
         # The login and the database docmost, and the Secret docmost-postgres that docmost reads
         - name: Docmost's database on the shared PostgreSQL
@@ -210,6 +223,19 @@
                | map('ansible.builtin.from_yaml_all') | map('list') | flatten(levels=1) }}
           loop_control:
             label: "{{ item.kind }}/{{ item.metadata.name }}"
+
+        # The weekly backup of the uploads and the database, after docmost is applied; with backup.enabled false, the
+        # helper deletes what an earlier run made.
+        - name: The backup of docmost
+          ansible.builtin.import_role:
+            name: k8s_backup
+          vars:
+            k8s_backup_namespace: "{{ k8s_docmost_config.namespace }}"
+            k8s_backup_settings: "{{ k8s_docmost_config.backup }}"
+            k8s_backup_uid: "{{ k8s_docmost_config.uid }}"
+            k8s_backup_gid: "{{ k8s_docmost_config.gid }}"
+            k8s_backup_claims: [storage]
+            k8s_backup_postgres_names: [docmost]
 
     # ==========================================================================================================
     # Remove

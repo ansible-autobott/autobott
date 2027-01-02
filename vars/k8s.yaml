@@ -9,7 +9,7 @@
 # See roles/k8s/About.md.
 #
 # Only what every role needs lives here, and the values that two roles, or a role and the helpers, both read (cnpg,
-# postgres, mariadb_operator, mariadb, sso, tls): the playbook passes no data between roles. A value that belongs to
+# postgres, mariadb_operator, mariadb, sso, tls, backup): the playbook passes no data between roles. A value that belongs to
 # one role is that role's default.
 
 # Default cluster configuration. Override it per host with k8s (merged into it, recursive), e.g. in host_vars:
@@ -86,6 +86,13 @@ k8s_defaults:
   # letsencrypt-production. Switching it issues every route's certificate again: each issuer has a name of its own.
   tls:
     issuer: selfsigned
+
+  # The namespace backups (the backup helper, k8s_backup, which the app roles import when their backup is on): the
+  # borgmatic image of the backup CronJobs (one that runs as the app's uid on a read-only root), and the host folder
+  # that holds each namespace's borg cache, <cache_dir>/<namespace>. See "Backups" in roles/k8s/About.md.
+  backup:
+    image: ghcr.io/ansible-autobott/borgmatic:1.0.0@sha256:a6dbdd873501342096859b29371bb2ebe6838ada62c10466a061bb2700235628
+    cache_dir: /var/lib/autobott-k8s/backup-cache
 
 # The merged settings (k8s_defaults + the inventory's k8s) that every role reads. k8s itself is not defined here: this
 # file would then override every k8s in the inventory.

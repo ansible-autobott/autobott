@@ -1,0 +1,66 @@
+---
+# ============================================================================================================
+# Backup helper: inputs, set in the vars of the import (see the header of tasks/main.yaml)
+# ============================================================================================================
+# Not inventory settings: the importing role takes them from its own settings. The image and the host folder of the
+# caches are the cluster's (k8s_config.backup).
+
+# The namespace to back up (required): the CronJob, its ConfigMap, Secret, NetworkPolicy and claims go there
+k8s_backup_namespace: ""
+
+# The role's merged backup settings, e.g. k8s_myapp_config.backup. The roles copy this shape as their backup default:
+#   enabled          false: no backup, and the helper deletes what an earlier run made (the host folders stay)
+#   schedule         cron schedule of the CronJob (five fields), in k8s.timezone (UTC when empty)
+#   repositories     where the archives go, a list of {label, path}. label: a DNS label of up to 40 characters, unique.
+#                    path: an absolute host folder (a local repository), or ssh://user@host[:port]/path (a borg
+#                    server). The repository of the namespace is <path>/<namespace>, e.g.
+#                      [{label: local, path: /srv/backups}, {label: offsite, path: "ssh://borg@host/."}]
+#   passphrase       the repositories' passphrase (inventory secrets). Keep it: the archives can't be read without it
+#   ssh_key          private SSH key for the ssh:// repositories (inventory secrets); required with one
+#   known_hosts      known_hosts lines of the SSH hosts (ssh-keyscan -p <port> <host>); required with an ssh://
+#                    repository: the host key is always checked
+#   encryption       borg's encryption mode for a new repository
+#   retention        the archives to keep: keep_daily, keep_weekly, keep_monthly, keep_yearly (0: none of that kind)
+#   check_frequency  how often borg checks each repository, e.g. "4 weeks"
+#   exclude_patterns borg patterns of files to leave out, by their path in the pod: claim <name> is /data/<name>,
+#                    e.g. ["/data/data/cache"]
+#   healthchecks_url optional https:// URL (port 443: the NetworkPolicy lets no other out) pinged at each run's
+#                    start, end and failure (healthchecks.io); empty: none
+#   timeout          seconds a run may take, then Kubernetes stops it (the Job's activeDeadlineSeconds)
+#   resources        requests and limits of the backup container
+k8s_backup_settings:
+  enabled: false
+  schedule: "0 3 * * 0"
+  repositories: []
+  passphrase: ""
+  ssh_key: ""
+  known_hosts: ""
+  encryption: repokey-blake2
+  retention:
+    keep_daily: 0
+    keep_weekly: 4
+    keep_monthly: 6
+    keep_yearly: 1
+  check_frequency: 4 weeks
+  exclude_patterns: []
+  healthchecks_url: ""
+  timeout: 21600
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 1Gi
+
+# The uid and gid the backup runs as: one that can read the claims below (the app's own). It owns the cache and the
+# local repositories on the host.
+k8s_backup_uid: 0
+k8s_backup_gid: 0
+
+# The claims of the namespace to back up, each mounted read-only at /data/<claim>, e.g. [data]
+k8s_backup_claims: []
+
+# The databases to dump, by the names given to the MariaDB and PostgreSQL helpers (k8s_mariadb_names,
+# k8s_postgres_names): the backup reads the Secrets <name>-mariadb and <name>-postgres of the namespace
+k8s_backup_mariadb_names: []
+k8s_backup_postgres_names: []

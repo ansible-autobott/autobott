@@ -47,6 +47,15 @@ run_role_k8s_cnpg: true
 run_role_k8s_postgres: true
 
 #============================================================================================================
+# Shared MariaDB
+#============================================================================================================
+# One MariaDB for the apps that keep their data in it (the vhosts tenant demo below), run by the mariadb-operator, see
+# roles/k8s/core/mariadb_operator and roles/k8s/foundation/mariadb. It makes its own namespace, mariadb. Its data:
+# /var/lib/autobott-k8s/mariadb.
+run_role_k8s_mariadb_operator: true
+run_role_k8s_mariadb: true
+
+#============================================================================================================
 # Authelia
 #============================================================================================================
 # Authelia, single sign-on for the protected apps (their routes with sso: true), see roles/k8s/foundation/authelia.
@@ -213,3 +222,78 @@ k8s_romm:
   routes:
     - hosts:
         - romm.k3s.localhost
+
+
+#============================================================================================================
+# Web apps, with backups
+#============================================================================================================
+# The weekly backups (the backup helper, see "Backups" in roles/k8s/About.md) of docmost and the vhosts tenant demo,
+# each to two repositories: a local one, /var/backups/autobott-k8s/<namespace>, and an SSH one on the VM's own borg
+# server (base-services.yaml), /var/borg_backups/<namespace>. 10.0.2.15 is the VM's address on vagrant's NAT network,
+# which the pods reach too. Run one now: kubectl -n docmost create job --from=cronjob/backup backup-now
+
+# Docmost in its own namespace, see roles/k8s/services/docmost. With its own login (made on the first visit):
+# https://docmost.k3s.localhost:8446/. Its data stays in the shared PostgreSQL above, its uploads in
+# /var/lib/autobott-k8s/docmost.
+run_role_k8s_docmost: true
+k8s_docmost:
+  routes:
+    - hosts:
+        - docmost.k3s.localhost
+  # test VM only; on a real host they go in the inventory secrets
+  secrets:
+    app_secret: vagrant-only-docmost-app-secret-0123456789abcdef
+  backup:
+    enabled: true
+    repositories:
+      - label: local
+        path: /var/backups/autobott-k8s
+      - label: offsite
+        path: "ssh://borg@10.0.2.15/."
+    # test VM only; on a real host they go in the inventory secrets. The key is throwaway, its public half in
+    # base-services.yaml. known_hosts: the VM's host key, new with every new VM. Fill the placeholder below (and the
+    # tenant's) before the first run: until it is filled, the run FAILS on purpose (the check of known_hosts rejects
+    # the placeholder). From your machine, with the VM up:
+    #   vagrant ssh <the k3s VM> -c 'ssh-keyscan -t ed25519 10.0.2.15'    (or, on the VM: ssh-keyscan -t ed25519 10.0.2.15)
+    passphrase: vagrant-only-docmost-backup
+    ssh_key: |
+      -----BEGIN OPENSSH PRIVATE KEY-----
+      b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW
+      QyNTUxOQAAACAAGuA5UQg7VTo5DtIfFzyovXz0SrHCC4bEGxdfOzb6NQAAAKiPiyCcj4sg
+      nAAAAAtzc2gtZWQyNTUxOQAAACAAGuA5UQg7VTo5DtIfFzyovXz0SrHCC4bEGxdfOzb6NQ
+      AAAEDYJcaipK0+iwW4/5X+AM0ev7rnPsD2hzQ/88jlOEMwwAAa4DlRCDtVOjkO0h8XPKi9
+      fPRKscILhsQbF187Nvo1AAAAH2s4cy1iYWNrdXAtZG9jbW9zdEB2YWdyYW50LXRlc3QBAg
+      MEBQY=
+      -----END OPENSSH PRIVATE KEY-----
+    known_hosts: "10.0.2.15 ssh-ed25519 REPLACE-WITH-THE-VM-HOST-KEY"
+
+# Shared hosting, see roles/k8s/services/vhosts: the tenant demo in the namespace vhost-demo, its folder
+# /var/lib/autobott-k8s/vhosts/demo, a database vhost-demo on the shared MariaDB: https://demo.k3s.localhost:8446/
+run_role_k8s_vhosts: true
+k8s_vhosts:
+  tenants:
+    demo:
+      uid: 10001
+      mariadb: true
+      routes:
+        - hosts:
+            - demo.k3s.localhost
+      backup:
+        enabled: true
+        repositories:
+          - label: local
+            path: /var/backups/autobott-k8s
+          - label: offsite
+            path: "ssh://borg@10.0.2.15/."
+        # test VM only, as docmost's above: a passphrase and a key of its own (the tenants are other people)
+        passphrase: vagrant-only-vhost-demo-backup
+        ssh_key: |
+          -----BEGIN OPENSSH PRIVATE KEY-----
+          b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW
+          QyNTUxOQAAACBrSsIVucJNtON7zQBjYacsWfjnprXS17c7Fv41OZmrUQAAAKAVBqibFQao
+          mwAAAAtzc2gtZWQyNTUxOQAAACBrSsIVucJNtON7zQBjYacsWfjnprXS17c7Fv41OZmrUQ
+          AAAEBTiECm+wpLddh8BPln/KtoknUhtZy0Y9HT7ukTuBcw32tKwhW5wk2043vNAGNhpyxZ
+          +OemtdLXtzsW/jU5matRAAAAF2s4cy1iYWNrdXBAdmFncmFudC10ZXN0AQIDBAUG
+          -----END OPENSSH PRIVATE KEY-----
+        # placeholder, see docmost's known_hosts above
+        known_hosts: "10.0.2.15 ssh-ed25519 REPLACE-WITH-THE-VM-HOST-KEY"

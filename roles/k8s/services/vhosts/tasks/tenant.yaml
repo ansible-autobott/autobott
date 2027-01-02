@@ -45,19 +45,32 @@
         k8s_namespace_owner: vhosts
         k8s_namespace_pod_security: restricted
 
+    # Checks the backup settings before any host folder exists, and gives k8s_backup_volumes (the backup's cache and
+    # local repositories).
+    - name: The host folders of the backup of {{ k8s_vhosts_tenant.name }}
+      ansible.builtin.import_role:
+        name: k8s_backup
+        tasks_from: volumes
+      vars:
+        k8s_backup_namespace: "{{ k8s_vhosts_tenant.namespace }}"
+        k8s_backup_settings: "{{ k8s_vhosts_tenant.backup }}"
+        k8s_backup_uid: "{{ k8s_vhosts_tenant.uid }}"
+        k8s_backup_gid: "{{ k8s_vhosts_tenant.uid }}"
+
     # The site's files, owned by the tenant's uid; with document_root, that folder too
     - name: Reserve as a PersistentVolume the host folder of {{ k8s_vhosts_tenant.name }}
       ansible.builtin.import_role:
         name: k8s_volumes
       vars:
         k8s_volumes_namespace: "{{ k8s_vhosts_tenant.namespace }}"
-        k8s_volumes_list:
-          - name: data
-            path: "{{ k8s_vhosts_config.data_dir }}/{{ k8s_vhosts_tenant.name }}"
-            owner: "{{ k8s_vhosts_tenant.uid }}"
-            group: "{{ k8s_vhosts_tenant.uid }}"
-            mode: "0750"
-            subdirs: "{{ [k8s_vhosts_tenant.document_root] if k8s_vhosts_tenant.document_root else [] }}"
+        k8s_volumes_list: >-
+          {{ [{'name': 'data',
+               'path': k8s_vhosts_config.data_dir ~ '/' ~ k8s_vhosts_tenant.name,
+               'owner': k8s_vhosts_tenant.uid,
+               'group': k8s_vhosts_tenant.uid,
+               'mode': '0750',
+               'subdirs': [k8s_vhosts_tenant.document_root] if k8s_vhosts_tenant.document_root else []}]
+             + k8s_backup_volumes }}
 
     # At most one database of each kind, named after the tenant's namespace (vhost-<tenant>): the login, the database
     # and the Secret <namespace>-mariadb / <namespace>-postgres. [] deletes the objects of one the tenant had (the data
@@ -229,6 +242,20 @@
            | map('ansible.builtin.from_yaml_all') | map('list') | flatten(levels=1) }}
       loop_control:
         label: "{{ item.kind }}/{{ item.metadata.name }}"
+
+    # The weekly backup of the folder data and the databases, after the site is applied; with backup.enabled false, the
+    # helper deletes what an earlier run made.
+    - name: The backup of {{ k8s_vhosts_tenant.name }}
+      ansible.builtin.import_role:
+        name: k8s_backup
+      vars:
+        k8s_backup_namespace: "{{ k8s_vhosts_tenant.namespace }}"
+        k8s_backup_settings: "{{ k8s_vhosts_tenant.backup }}"
+        k8s_backup_uid: "{{ k8s_vhosts_tenant.uid }}"
+        k8s_backup_gid: "{{ k8s_vhosts_tenant.uid }}"
+        k8s_backup_claims: [data]
+        k8s_backup_mariadb_names: "{{ [k8s_vhosts_tenant.namespace] if k8s_vhosts_tenant.mariadb else [] }}"
+        k8s_backup_postgres_names: "{{ [k8s_vhosts_tenant.namespace] if k8s_vhosts_tenant.postgres else [] }}"
 
     # Without sftp.enabled: no SFTP server (the server first, then its Service and Secret). Nothing to do when there
     # was none.

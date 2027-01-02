@@ -1,0 +1,23 @@
+{#
+  The backup's host folders (k8s_backup_volumes, tasks/volumes.yaml): the cache, backup-cache, and each local
+  repository, backup-repo-<label>. Each binds the PersistentVolume reserved for it, <namespace>-<name> (the volumes
+  helper, k8s_volumes). The label lets the helper find and delete them.
+#}
+{% for volume in k8s_backup_volumes %}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ volume.name }}
+  labels:
+    app.kubernetes.io/managed-by: autobott-k8s
+    autobott-k8s/backup: "true"
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: ""
+  volumeName: {{ k8s_backup_namespace }}-{{ volume.name }}
+  resources:
+    requests:
+      storage: 1Gi
+{% endfor %}

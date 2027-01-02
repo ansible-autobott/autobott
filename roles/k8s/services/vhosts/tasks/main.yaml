@@ -44,7 +44,7 @@
                             'sftp': {'enabled': false, 'port': none, 'password': '', 'keys': [],
                                      'resources': k8s_vhosts_config.sftp_resources},
                             'resources': k8s_vhosts_config.resources, 'quota': k8s_vhosts_config.quota,
-                            'php': k8s_vhosts_config.php} -%}
+                            'php': k8s_vhosts_config.php, 'backup': k8s_vhosts_config.backup} -%}
           {%-   set merged = base | combine(tenant | default({}, true), recursive=true) -%}
           {%-   set ns.tenants = ns.tenants + [merged | combine({
                   'name': name | string,
@@ -110,6 +110,7 @@
               - k8s_vhosts_t.php.pm in ['ondemand', 'dynamic', 'static']
               - k8s_vhosts_t.php.pm_max_children is integer and k8s_vhosts_t.php.pm_max_children > 0
               - k8s_vhosts_t.resources is mapping and k8s_vhosts_t.quota is mapping
+              - k8s_vhosts_t.backup is mapping and k8s_vhosts_t.backup.resources is mapping
             fail_msg: >-
               k8s_vhosts.tenants.{{ item }}: uid must be an integer of at least 10000 (got
               {{ k8s_vhosts_t.uid | to_json }}), type php, static or spa (got {{ k8s_vhosts_t.type | to_json }}), image
@@ -117,7 +118,7 @@
               {{ k8s_vhosts_t.document_root | to_json }}), mariadb, postgres and sftp.enabled true or false without
               quotes, routes a list of at least one route, each with its hosts (e.g. routes: [{hosts: [example.com]}]),
               php.memory_limit, upload_max_filesize and post_max_size sizes like 64M, php.pm ondemand, dynamic or
-              static, and php.pm_max_children a positive integer.
+              static, php.pm_max_children a positive integer, and backup a mapping with backup.resources a mapping.
             quiet: true
           loop: "{{ k8s_vhosts_present | map(attribute='name') | list }}"
 
@@ -142,15 +143,15 @@
           loop: "{{ k8s_vhosts_sftp | map(attribute='name') | list }}"
 
         # A quota on requests.cpu, limits.memory, ... refuses every pod that doesn't set that value: the site's, and
-        # the SFTP server's two containers with sftp.enabled
-        - name: Fail if the quota limits a resource that the site or the SFTP server doesn't set
+        # the SFTP server's two containers with sftp.enabled, and the backup's with backup.enabled
+        - name: Fail if the quota limits a resource that the site, the SFTP server or the backup doesn't set
           ansible.builtin.assert:
             that:
               - k8s_vhosts_unset | length == 0
             fail_msg: >-
               k8s_vhosts.tenants.{{ item }}: its quota limits {{ k8s_vhosts_unset | join(', ') }}, so every container
-              of the namespace must set it, but its resources (or sftp.resources, or the role's sftp_agent_resources)
-              don't. Set them there, or drop them from quota.
+              of the namespace must set it, but its resources (or sftp.resources, or the role's sftp_agent_resources,
+              or backup.resources) don't. Set them there, or drop them from quota.
             quiet: true
           loop: "{{ k8s_vhosts_present | map(attribute='name') | list }}"
           vars:
@@ -158,7 +159,8 @@
               {%- set ns = namespace(unset=[]) -%}
               {%- set pods = [k8s_vhosts_t.resources]
                              + ([k8s_vhosts_t.sftp.resources, k8s_vhosts_config.sftp_agent_resources]
-                                if k8s_vhosts_t.sftp.enabled else []) -%}
+                                if k8s_vhosts_t.sftp.enabled else [])
+                             + ([k8s_vhosts_t.backup.resources] if k8s_vhosts_t.backup.enabled | bool else []) -%}
               {%- for key in k8s_vhosts_t.quota if key is match('^(requests|limits)\.') -%}
               {%-   set kind, res = key.split('.', 1) -%}
               {%-   for resources in pods -%}
@@ -193,6 +195,32 @@
             quiet: true
           vars:
             k8s_vhosts_ports: "{{ k8s_vhosts_sftp | map(attribute='sftp.port') | list }}"
+
+        # With the borg host role a key is confined to the first repository whose authorized_keys line it matches, so
+        # the SSH repositories of two tenants that share a key fail. Names only: the message never shows a key
+        - name: Fail if two tenants with an SSH backup repository share a key
+          ansible.builtin.assert:
+            that:
+              - k8s_vhosts_shared | length == 0
+            fail_msg: >-
+              k8s_vhosts.tenants: {{ k8s_vhosts_shared | join(', ') }} back up to an ssh:// repository with the same
+              backup.ssh_key. Give each tenant a key of its own (and its borg repository the public half of that one).
+            quiet: true
+          vars:
+            k8s_vhosts_shared: >-
+              {%- set ns = namespace(tenants=[], seen={}) -%}
+              {%- for t in k8s_vhosts_present
+                    if t.backup.enabled | bool
+                    and t.backup.repositories | default([], true) | map(attribute='path', default='') | map('string')
+                        | select('match', 'ssh://') | list | length > 0
+                    and t.backup.ssh_key | default('', true) | string | trim | length > 0 -%}
+              {%-   set key = t.backup.ssh_key | string | trim -%}
+              {%-   set ns.seen = ns.seen | combine({key: (ns.seen[key] | default([])) + [t.name]}) -%}
+              {%- endfor -%}
+              {%- for key, names in ns.seen.items() if names | length > 1 -%}
+              {%-   set ns.tenants = ns.tenants + names -%}
+              {%- endfor -%}
+              {{ ns.tenants | unique | list }}
 
     # A tenant dropped from the inventory without state: absent is left as it is (its site keeps running): removing it
     # takes state: absent. Read only.

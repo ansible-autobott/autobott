@@ -1,0 +1,235 @@
+---
+# ============================================================================================================
+# Backup helper: a namespace's folders and databases, backed up with borgmatic on a schedule, run as root
+# ============================================================================================================
+# With the admin kubeconfig (k8s_admin_access): a CronJob backup in the namespace whose pod runs borgmatic (the image
+# k8s.backup.image) as the app's uid. On schedule it backs up the claims of k8s_backup_claims (read-only), dumps the
+# databases of k8s_backup_mariadb_names and k8s_backup_postgres_names (read from their Secrets <name>-mariadb and
+# <name>-postgres), and writes one archive to each repository of the settings: a local one, a host folder
+# <path>/<namespace>, or an SSH one, <path>/<namespace> on a borg server. Then it prunes to the retention and checks
+# the repositories now and then. Next to the CronJob: the ConfigMap backup (borgmatic's configuration, a passwd line),
+# the Secret backup (the passphrase, the SSH key and known hosts), the NetworkPolicy backup, and the claims
+# backup-cache and backup-repo-<label>. All carry the label autobott-k8s/backup=true.
+#
+# Backup off (enabled: false), the helper deletes all of that (a namespace that never had a backup: nothing to do). A
+# local repository dropped from the list: its claim goes. The host folders stay: the repositories with their archives
+# and the cache (<k8s.backup.cache_dir>/<namespace>).
+#
+# Inputs (defaults/main.yaml): k8s_backup_namespace, k8s_backup_settings (the role's backup settings, their fields are
+# listed there), k8s_backup_uid, k8s_backup_gid, k8s_backup_claims, k8s_backup_mariadb_names,
+# k8s_backup_postgres_names. Reads k8s_config (backup, timezone, mariadb, postgres) and k8s_admin_access
+# (vars/k8s.yaml).
+# Output (tasks/volumes.yaml): k8s_backup_volumes, the host folders for the volumes helper.
+#
+# Usage, in two steps, while the namespace is present (on state: absent the namespace takes everything with it). First
+# tasks/volumes.yaml, before the volumes helper, always (also without a local repository: the cache is a host folder
+# too): it checks the backup settings, so a wrong one fails the run before any host folder or PersistentVolume exists,
+# and gives the volumes helper the backup's folders. Then this file, after the databases' Secrets exist (the
+# PostgreSQL and MariaDB helpers) and the claims to back up are applied; it checks the claims and databases:
+#
+#   - name: The host folders of the backup
+#     ansible.builtin.import_role:
+#       name: k8s_backup
+#       tasks_from: volumes
+#     vars:
+#       k8s_backup_namespace: "{{ k8s_myapp_config.namespace }}"
+#       k8s_backup_settings: "{{ k8s_myapp_config.backup }}"
+#       k8s_backup_uid: "{{ k8s_myapp_config.uid }}"
+#       k8s_backup_gid: "{{ k8s_myapp_config.gid }}"
+#
+#   - name: Reserve the host directories as PersistentVolumes
+#     ansible.builtin.import_role:
+#       name: k8s_volumes
+#     vars:
+#       k8s_volumes_namespace: "{{ k8s_myapp_config.namespace }}"
+#       k8s_volumes_list: "{{ [{'name': 'data', 'path': ...}] + k8s_backup_volumes }}"
+#
+#   ... the database helpers, the app's manifests (its claim data) ...
+#
+#   - name: The backup of the namespace
+#     ansible.builtin.import_role:
+#       name: k8s_backup
+#     vars:
+#       k8s_backup_namespace: "{{ k8s_myapp_config.namespace }}"
+#       k8s_backup_settings: "{{ k8s_myapp_config.backup }}"
+#       k8s_backup_uid: "{{ k8s_myapp_config.uid }}"
+#       k8s_backup_gid: "{{ k8s_myapp_config.gid }}"
+#       k8s_backup_claims: [data]
+#       k8s_backup_postgres_names: [myapp]
+#
+# Restore: borg extract of the files, and of the dumps (borgmatic/...) fed to mariadb or pg_restore; see "Backups" in
+# roles/k8s/About.md.
+
+# Again here, with the checks of the settings: the role may back up several namespaces, each with its own folders
+- name: The settings and the host folders of the backup
+  ansible.builtin.import_tasks: volumes.yaml
+
+- name: Fail if the database names are not valid
+  when: k8s_backup_settings.enabled | bool
+  ansible.builtin.assert:
+    that:
+      - k8s_backup_mariadb_names is sequence and k8s_backup_mariadb_names is not string
+      - k8s_backup_mariadb_names is not mapping
+      - k8s_backup_postgres_names is sequence and k8s_backup_postgres_names is not string
+      - k8s_backup_postgres_names is not mapping
+      - >-
+        (k8s_backup_mariadb_names + k8s_backup_postgres_names) | map('string')
+        | reject('match', '^[a-z0-9]([-a-z0-9]*[a-z0-9])?\Z') | list | length == 0
+    fail_msg: >-
+      The backup of {{ k8s_backup_namespace }}: k8s_backup_mariadb_names and k8s_backup_postgres_names must be lists of
+      database names as given to the MariaDB and PostgreSQL helpers, each a DNS label (got
+      {{ k8s_backup_mariadb_names | to_json }}, {{ k8s_backup_postgres_names | to_json }}).
+    quiet: true
+
+- name: Fail if what to back up is not valid
+  when: k8s_backup_settings.enabled | bool
+  ansible.builtin.assert:
+    that:
+      - k8s_backup_claims is sequence and k8s_backup_claims is not string and k8s_backup_claims is not mapping
+      - k8s_backup_claims | map('string') | reject('match', '^[a-z0-9]([-a-z0-9]*[a-z0-9])?\Z') | list | length == 0
+      - k8s_backup_claims | map('string') | select('match', 'backup-') | list | length == 0
+      - k8s_backup_claims | unique | length == k8s_backup_claims | length
+      - >-
+        (k8s_backup_claims + k8s_backup_mariadb_names + k8s_backup_postgres_names) | length > 0
+    fail_msg: >-
+      The backup of {{ k8s_backup_namespace }}: k8s_backup_claims must be a list of unique claim names of the
+      namespace, DNS labels not starting with backup- (got {{ k8s_backup_claims | to_json }}), and there must be a
+      claim or a database to back up (databases: {{ (k8s_backup_mariadb_names + k8s_backup_postgres_names)
+      | to_json }}).
+    quiet: true
+
+- name: As root, the backup of {{ k8s_backup_namespace }}
+  module_defaults:
+    group/kubernetes.core.k8s: "{{ k8s_admin_access }}"
+  vars:
+    k8s_backup_ssh_paths: >-
+      {{ k8s_backup_settings.repositories | default([], true) | map(attribute='path') | map('string')
+         | select('match', 'ssh://') | list }}
+    # The database helpers' Secrets the backup pod reads
+    k8s_backup_db_secrets: >-
+      {{ k8s_backup_mariadb_names | map('string') | map('regex_replace', '$', '-mariadb') | list
+         + k8s_backup_postgres_names | map('string') | map('regex_replace', '$', '-postgres') | list }}
+    # Read by the templates
+    k8s_backup_ssh: "{{ k8s_backup_ssh_paths | length > 0 }}"
+    # The distinct ports of the SSH repositories (22 when the path names none)
+    k8s_backup_ssh_ports: >-
+      {%- set ns = namespace(ports=[]) -%}
+      {%- for path in k8s_backup_ssh_paths -%}
+      {%-   set port = path | regex_findall('^ssh://[^/]*@[^/:]+:([0-9]+)/') -%}
+      {%-   set ns.ports = ns.ports + [(port | first if port else 22) | int] -%}
+      {%- endfor -%}
+      {{ ns.ports | unique | sort }}
+  block:
+    # ==========================================================================================================
+    # Backup on: apply
+    # ==========================================================================================================
+    # The database helpers write them before. Without one, every backup pod would fail to start. no_log: the Secrets
+    # hold the database passwords.
+    - name: Find the database Secrets of the backup of {{ k8s_backup_namespace }}
+      when: k8s_backup_settings.enabled | bool
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: Secret
+        namespace: "{{ k8s_backup_namespace }}"
+        name: "{{ item }}"
+      loop: "{{ k8s_backup_db_secrets }}"
+      register: k8s_backup_found_secrets
+      no_log: true
+
+    # Not in check mode: the database helpers' dry run doesn't write them. Loops over the names, never the results.
+    - name: Fail if a database Secret of the backup is missing
+      when:
+        - k8s_backup_settings.enabled | bool
+        - not ansible_check_mode
+      ansible.builtin.assert:
+        that:
+          - item in k8s_backup_found_names
+        fail_msg: >-
+          The Secret {{ item }} (a database login the backup of {{ k8s_backup_namespace }} dumps) is missing in the
+          namespace {{ k8s_backup_namespace }}: the MariaDB or PostgreSQL helper (k8s_mariadb, k8s_postgres) writes it,
+          so import the backup after it, with the same names.
+        quiet: true
+      loop: "{{ k8s_backup_db_secrets }}"
+      vars:
+        k8s_backup_found_names: >-
+          {{ k8s_backup_found_secrets.results | default([]) | selectattr('resources', 'defined')
+             | selectattr('resources') | map(attribute='item') | list }}
+
+    # In order: the NetworkPolicy before any pod; the ConfigMap, the Secret and the claims before the CronJob that
+    # mounts them. The manifests don't set the namespace: the task does. no_log: the Secret. The loop is rendered before
+    # when is read: with the backup off it is empty, as the settings may be incomplete then.
+    - name: Apply the backup of {{ k8s_backup_namespace }}
+      kubernetes.core.k8s:
+        namespace: "{{ k8s_backup_namespace }}"
+        definition: "{{ item }}"
+        apply: true
+        server_side_apply:
+          field_manager: autobott-k8s
+          force_conflicts: true
+      loop: >-
+        {{ query('ansible.builtin.template', *k8s_backup_manifests)
+           | map('ansible.builtin.from_yaml_all') | map('list') | flatten(levels=1) | select | list
+           if k8s_backup_settings.enabled | bool else [] }}
+      loop_control:
+        label: "{{ item.kind }}/{{ item.metadata.name }}"
+      no_log: "{{ item.kind == 'Secret' }}"
+      vars:
+        k8s_backup_manifests:
+          - netpol.yaml.j2
+          - configmap.yaml.j2
+          - secret.yaml.j2
+          - pvc.yaml.j2
+          - cronjob.yaml.j2
+
+    # ==========================================================================================================
+    # Backup off: delete
+    # ==========================================================================================================
+    # The CronJob first (its Jobs and their pods go with it), then what it used. Nothing to delete is no error.
+    - name: Delete the backup of {{ k8s_backup_namespace }}
+      when: not k8s_backup_settings.enabled | bool
+      kubernetes.core.k8s:
+        api_version: "{{ item.api_version }}"
+        kind: "{{ item.kind }}"
+        namespace: "{{ k8s_backup_namespace }}"
+        name: backup
+        state: absent
+        delete_options:
+          propagationPolicy: Background
+      loop:
+        - api_version: batch/v1
+          kind: CronJob
+        - api_version: v1
+          kind: Secret
+        - api_version: v1
+          kind: ConfigMap
+        - api_version: networking.k8s.io/v1
+          kind: NetworkPolicy
+      loop_control:
+        label: "{{ item.kind }}/backup"
+
+    # ==========================================================================================================
+    # The claims no longer used
+    # ==========================================================================================================
+    # Backup off: all of them. On: a local repository dropped from the list. No wait: a running backup still holds
+    # its claim. Each claim's PV goes with it (the volumes helper, whose list no longer has it, asked for its delete).
+    # The host folders stay.
+    - name: Find the claims of the backup of {{ k8s_backup_namespace }}
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: PersistentVolumeClaim
+        namespace: "{{ k8s_backup_namespace }}"
+        label_selectors:
+          - autobott-k8s/backup=true
+      register: k8s_backup_found_claims
+
+    - name: Delete the claims of the backup that are no longer used
+      kubernetes.core.k8s:
+        api_version: v1
+        kind: PersistentVolumeClaim
+        namespace: "{{ k8s_backup_namespace }}"
+        name: "{{ item }}"
+        state: absent
+        wait: false
+      loop: >-
+        {{ k8s_backup_found_claims.resources | map(attribute='metadata.name') | list
+           | difference(k8s_backup_volumes | map(attribute='name') | list) }}

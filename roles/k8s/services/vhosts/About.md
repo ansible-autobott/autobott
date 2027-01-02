@@ -162,6 +162,30 @@ port 8080, the `PHP_*` variables of `serversideup/php`. Its PHP has the extensio
 A tenant pins its own image with `image` (e.g. to move one site to a new PHP version first). Another image must serve
 the same port, mounts and `PHP_*` variables.
 
+## Backups
+
+Off by default. With `backup.enabled: true` (role-wide in `k8s_vhosts.backup`, or per tenant in
+`tenants.<name>.backup`, merged over the role-wide one like `php`), the `k8s_backup` helper puts a borgmatic CronJob
+`backup` in the tenant's namespace, weekly by default (`0 3 * * 0`). Each run archives:
+
+- the tenant's folder (the claim `data`, read-only, at `/data/data` in the backup pod: `exclude_patterns` use that
+  path), and
+- the tenant's databases: a dump of its MariaDB and PostgreSQL databases (`vhost-<tenant>`), with the logins of the
+  Secrets `vhost-<tenant>-mariadb` and `vhost-<tenant>-postgres`.
+
+The archives go to every repository of `backup.repositories`: a host folder (`<path>/vhost-<tenant>`) and/or a borg
+server over SSH. The pod runs as the tenant's uid. Give each tenant a passphrase of its own: the tenants are other
+people, and the passphrase opens their archives.
+
+The tenant's ResourceQuota counts the backup pod: a quota that limits `requests.cpu` or `limits.memory` needs
+`backup.resources` set (the settings merge over the defaults, so only a `null` value, e.g.
+`resources: {limits: null}`, unsets one; with such a quota the check fails before anything is applied), and `pods`
+has to leave room for it. With `backup.enabled: false` the helper deletes what an earlier run made;
+the host folders (repositories, cache) stay, as do they when the tenant is removed.
+
+The settings, the repositories, retention and the restore: "Backups" in `roles/k8s/About.md` and the header of
+`roles/k8s/foundation/_helpers/k8s_backup/tasks/main.yaml`.
+
 ## Adding a tenant
 
 1. Pick a name (the namespace and database name) and a free uid of at least 10000.
@@ -186,7 +210,6 @@ the same port, mounts and `PHP_*` variables.
   tenant's (e.g. a WordPress SMTP plugin), which the egress rules allow (any port on the internet).
 - **Disk:** no quota on the host folder: a tenant can fill the disk. The fix would come from the host (ZFS quota or
   similar).
-- **Backups** of the tenants' files and databases: a separate project.
 - **No single sign-on** in front of the sites: basic auth only (the route helper's `basic_auth`).
 - **No database tool** (phpMyAdmin or similar).
 - **Outbound abuse:** a hacked site can still send spam or attack hosts on the internet; nothing limits its outbound

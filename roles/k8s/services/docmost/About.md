@@ -54,6 +54,23 @@ Deployments (Valkey, then docmost).
   PersistentVolume, then the database's objects. `data_dir` stays, and so do the login and the database in
   PostgreSQL with their data: deploying it again takes them back.
 
+## Backups
+
+Off by default. With `backup.enabled: true` in `k8s_docmost`, the `k8s_backup` helper puts a borgmatic CronJob `backup`
+in the namespace, weekly by default (`0 3 * * 0`). Each run archives:
+
+- the uploads (the claim `storage`, read-only, at `/data/storage` in the backup pod: `exclude_patterns` use that
+  path), and
+- a dump of docmost's PostgreSQL database (`docmost`), with the login of the Secret `docmost-postgres`.
+
+Valkey is not backed up: it has no persistence (cache and job queues). The archives go to every repository of
+`backup.repositories`: a host folder (`<path>/docmost`) and/or a borg server over SSH. The pod runs as docmost's uid
+and gid. With `backup.enabled: false` the helper deletes what an earlier run made; the host folders (repositories,
+cache) stay, as do they when docmost is removed.
+
+The settings, the repositories, retention and the restore: "Backups" in `roles/k8s/About.md` and the header of
+`roles/k8s/foundation/_helpers/k8s_backup/tasks/main.yaml`.
+
 ## Limitations
 
 - Only the `local` storage driver. S3 or Azure would need their settings and secrets in the role; `env` can carry

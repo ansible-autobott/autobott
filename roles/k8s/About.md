@@ -335,6 +335,58 @@ Its About.md covers the server, its limits and how apps reach it.
 - **No app in the shared MariaDB's namespace:** owner label `mariadb`, refused by the MariaDB helper too.
   `foundation/mariadb`'s `state: absent` is refused while any `Database` object of the operator exists.
 
+## Backups
+
+An app role whose data should be kept backs up its namespace with the backup helper (`k8s_backup`): its host folders
+(its claims) and its databases on the shared MariaDB and PostgreSQL, with [borgmatic](https://torsion.org/borgmatic/),
+on a schedule. The role's setting `backup` (off by default) holds the schedule, the repositories, the passphrase and the
+retention; the fields are listed in `roles/k8s/foundation/_helpers/k8s_backup/defaults/main.yaml`, the usage in the
+header of its `tasks/main.yaml`. The role imports it in two steps: `tasks_from: volumes` before the volumes helper
+(it checks the settings, so a wrong one fails the run before any host folder exists, and adds the backup's folders to
+the volumes), the rest after its databases and claims. `services/vhosts` (per tenant) and `services/docmost` use it.
+
+- **Per namespace, a CronJob:** the helper makes the CronJob `backup` in the app's namespace, with its ConfigMap (the
+  borgmatic configuration), its Secret (the passphrase, the SSH key), its NetworkPolicy and its claims, all labelled
+  `autobott-k8s/backup=true`. Its pod runs the image `k8s.backup.image` (autobott's borgmatic image, from
+  the `k8s-imgs` repository: the official one needs root) as the app's uid, so it reads the app's claims (mounted read-only at `/data/<claim>`) under `restricted` Pod Security.
+  It dumps the databases from the same Secrets the app reads (`<name>-mariadb`, `<name>-postgres`), over TLS. Each run
+  makes a repository that doesn't exist yet, writes one archive `<namespace>-<time>` to each repository, prunes to the
+  retention and checks the repositories at `check_frequency`. The schedule runs in `k8s.timezone` (UTC when empty).
+- **Two kinds of repositories, as many as wanted:** a list of `{label, path}`. A local one, an absolute host folder:
+  the repository is the folder `<path>/<namespace>`, owned by the app's uid, which the volumes helper reserves as the
+  claim `backup-repo-<label>`. An SSH one, `ssh://user@host[:port]/path`: the repository is `<path>/<namespace>` on
+  that server, reached with `backup.ssh_key`, and the server's host key must be in `backup.known_hosts`
+  (`ssh-keyscan -p <port> <host>`; every line not starting with `#` must be `<host> <key type> <base64 key>`, a
+  placeholder fails the run). The path is never empty: `ssh://user@host/.` puts the repository in the login's home. The NetworkPolicy lets the pod out to the SSH ports of its repositories only.
+- **The borg host role as SSH server:** `base-services/borg` with `server.enabled` runs a borg server on a host: for each
+  repo of `borg.server.repos` it lets one key into `<data_directory>/<name>` only. Give the repo the namespace's name
+  (`name: vhost-alice`, with the public half of `backup.ssh_key`), and set the path `ssh://borg@<host>/.`: the helper
+  appends `/<namespace>`. **Each repository needs its own key**: sshd uses the first `authorized_keys` line that
+  matches a key, so one key on two repos confines every client to the first repo and the others fail. So give each
+  namespace its own `backup.ssh_key` (and the repo the public half of that one). Leave `permissions` unset on that key (the host role's option needs borg 2: borg 1.4's
+  `borg serve` has no `--permissions`, and every SSH connection fails with it), and make no key append-only: every run
+  prunes and compacts, so it would fail.
+- **Run it now:** `kubectl -n <namespace> create job --from=cronjob/backup backup-now`, then
+  `kubectl -n <namespace> logs -f job/backup-now`; delete the Job afterwards. Don't start it while the scheduled Job
+  runs: each run first breaks the borg locks (a killed run leaves some that no later pod would clear), so it would
+  break a live run's lock.
+- **Restore:** with borg and the passphrase, on any machine that reaches the repository (the local ones are host folders
+  on the storage node): `borg list <repo>`, then `borg extract <repo>::<archive>`. The files are under `data/<claim>/`;
+  copy them back into the app's host folder as its uid, with the app stopped. The database dumps are under
+  `borgmatic/mariadb_databases/` and `borgmatic/postgresql_databases/`, one file per database, in a folder named after
+  the server's host (`borg list <repo>::<archive> borgmatic` shows them): feed a MariaDB dump to `mariadb` and a PostgreSQL one (custom format) to `pg_restore --clean
+  --no-owner`, through `kubectl exec -i` into a pod that has the client and the app's login (e.g. the shared server's
+  pod, with the password from `<name>-mariadb` / `<name>-postgres`).
+- **Turning it off** (`enabled: false`): the helper deletes the CronJob, its ConfigMap, Secret, NetworkPolicy and
+  claims, and the volumes helper their PersistentVolumes. A local repository dropped from the list loses its claim only.
+- **What stays on the host:** the repositories with their archives, and the borg cache of each namespace
+  (`<k8s.backup.cache_dir>/<namespace>`, `/var/lib/autobott-k8s/backup-cache/<namespace>` by default). Removing the
+  app (`state: absent`) keeps them too.
+- **Keep the passphrase:** the repositories are encrypted (`repokey-blake2`: the key is in the repository, locked by the
+  passphrase). Without it no archive can be read.
+- **The gap:** only the apps' own databases are dumped. The shared PostgreSQL and MariaDB themselves (their other
+  databases, their configuration) and the cluster's state have no backup here.
+
 ## Limits
 
 - **Every role deploys as cluster admin.** Nothing in the cluster keeps a role's manifests in its own namespace: a

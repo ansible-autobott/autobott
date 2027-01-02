@@ -142,7 +142,7 @@ roles/
   k8s/           # k3s (the cluster, a host role), and the Kubernetes roles, by layer:
     core/        #   certmanager, cnpg, mariadb_operator: cluster-wide operators
     foundation/  #   postgres, mariadb, authelia, zitadel: what the apps build on; _helpers/: k8s_namespace,
-                 #   k8s_volumes, k8s_postgres, k8s_mariadb, k8s_route (imported by bare name, no switch, no tag)
+                 #   k8s_volumes, k8s_postgres, k8s_mariadb, k8s_route, k8s_backup (imported by bare name, no switch, no tag)
     services/    #   the apps: transmission, servarr, jellyfin, romm, vhosts, aether, dashi, docmost, etnafinance,
                  #   immich, minecraft, monitoring, samplecontent (the front page; the template for new apps)
   validation/    # test roles
@@ -297,6 +297,12 @@ Key rules:
   and `MARIADB_PASSWORD`, and connects over TLS without checking the server's certificate (the server and the login
   refuse it without), and fails before its workload when the Secret is missing. See `roles/k8s/foundation/mariadb` and
   "Shared MariaDB" in `roles/k8s/About.md`
+- An app with data worth keeping offers a weekly backup through the backup helper (`k8s_backup`): a `backup` setting,
+  off by default (`enabled`, `repositories`, `passphrase`, `ssh_key`, ...). The role imports `k8s_backup` with
+  `tasks_from: volumes` before `k8s_volumes` (it checks the settings and gives `k8s_backup_volumes`, which the role
+  adds to `k8s_volumes_list`), and `k8s_backup` itself after its workload (`k8s_backup_claims`,
+  `k8s_backup_postgres_names` / `k8s_backup_mariadb_names`). Each repository needs its own SSH key. See "Backups" in
+  `roles/k8s/About.md` and `roles/k8s/services/docmost`
 - Apply manifests as root, one resource per loop item, with server-side apply (field manager `autobott-k8s`) — copy
   the deploy block of `roles/k8s/services/samplecontent`
 - Never spell out the API login. Take it from `vars/k8s.yaml` as `module_defaults`: `group/kubernetes.core.k8s:
@@ -362,7 +368,7 @@ An inventory can also carry its own `playbook.yaml`, next to the inventory file 
 | `.sops.yaml` | SOPS creation rules — which age keys encrypt which files; edit secrets via `make edit-secrets` |
 | `vars/k8s.yaml` | Cluster settings of the Kubernetes roles (`k8s_config`: ingress, storage node, and the values two roles share: `cnpg`, `postgres`, `mariadb_operator`, `mariadb`, `sso`, `tls`) and the admin login (`k8s_admin_access`); loaded by the "Kubernetes apps" play |
 | `roles/k8s/About.md` | The deploy model of the Kubernetes roles |
-| `roles/k8s/foundation/_helpers/*` | The helpers every Kubernetes role imports: `k8s_namespace`, `k8s_volumes`, `k8s_postgres`, `k8s_mariadb`, `k8s_route`; each lists its inputs in the header of its `tasks/main.yaml` |
+| `roles/k8s/foundation/_helpers/*` | The helpers every Kubernetes role imports: `k8s_namespace`, `k8s_volumes`, `k8s_postgres`, `k8s_mariadb`, `k8s_route`, `k8s_backup`; each lists its inputs in the header of its `tasks/main.yaml` |
 | `roles/k8s/services/samplecontent` | The cluster's front page — the template for new Kubernetes app roles |
 | `scripts/role_boundaries.py` | Run by `make lint`: fails when a Kubernetes role reads another role's or a host role's settings |
 | `CLAUDE.md` | Symlink to `AGENTS.md` — Claude Code reads the same guide |

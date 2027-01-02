@@ -9,7 +9,7 @@ A role may read:
   with vars_files (k8s_config with its keys
   cnpg, postgres, mariadb_operator, mariadb, sso, tls, ..., the admin login k8s_admin_access, ...);
 - when it imports a helper of foundation/_helpers (k8s_namespace, k8s_volumes, k8s_postgres, k8s_mariadb,
-  k8s_route), what that
+  k8s_route, k8s_backup), what that
   helper defines (a helper may import another helper the same way);
 - Ansible's and Jinja's own names (item, omit, lookup, ansible_check_mode, the facts, ...).
 

@@ -1,0 +1,21 @@
+---
+#============================================================================================================
+# Borg
+#============================================================================================================
+# A borg server on the VM itself: the SSH repositories of the Kubernetes backups (k8s.yaml, backup.repositories with
+# ssh://borg@10.0.2.15/.) land in /var/borg_backups/<namespace>. One repo per namespace, named after it, each with the
+# public half of that namespace's backup.ssh_key: sshd takes the first line of a key, so a key shared by two repos
+# would only reach the first. No permissions and no append_only: borg 1.4 has no --permissions, and every backup
+# prunes and compacts.
+run_role_borg: true
+borg:
+  server:
+    enabled: true
+    repos:
+      # test VM only: throwaway keys, their private halves are in k8s.yaml
+      - name: vhost-demo
+        ssh_keys:
+          - public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGtKwhW5wk2043vNAGNhpyxZ+OemtdLXtzsW/jU5matR k8s-backup-vhost-demo@vagrant-test"
+      - name: docmost
+        ssh_keys:
+          - public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAa4DlRCDtVOjkO0h8XPKi9fPRKscILhsQbF187Nvo1 k8s-backup-docmost@vagrant-test"

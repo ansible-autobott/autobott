@@ -117,3 +117,31 @@ and `todo list --json` cover the common actions — run `todo --help`.
   k3s symlinks `/usr/local/bin/kubectl`, dev-k8s downloads to the same path; only a comment in the
   k3s host_vars prevents the two roles from flapping. Skip kubectl in dev-k8s when `run_role_k3s`
   is true, or assert.
+
+# k8s backups
+
+## Next roles
+
+- [ ] Back up the next roles with the `k8s_backup` helper: immich, zitadel, romm, authelia (SQLite: needs a
+  `sqlite_databases` input), etnafinance, dashi, aether, minecraft, the servarr configs, the jellyfin config
+- [ ] Back up the shared PostgreSQL and MariaDB servers themselves (CNPG Barman plugin / mariadb-operator Backup)
+
+## Untested on a cluster
+
+- [ ] The backups (`k8s_backup`, in vhosts and docmost) were built but never run on a cluster: the k3s VM test was
+  blocked by another session's change to the VM. Check:
+  - the first run in `--check` mode
+  - the exact dump paths in the archives
+  - `borgmatic --verbosity 1 --stats` with no action
+  - the missing-Secret check
+  - the pod reaching the VM's SSH server
+  - the quota check with `backup.resources: {limits: null}`
+  - turning a backup off, and dropping one repository
+  - the VM's `k8s.yaml` has the test block; fill the `known_hosts` placeholders first (`ssh-keyscan -t ed25519 10.0.2.15`)
+
+## Other findings
+
+- [ ] The host role `roles/base-services/borg` writes `borg serve --permissions` when `permissions` is set. Borg 1.4
+  has no such option, so every SSH connection of that key fails. Drop it for borg 1, or write it only for borg 2.
+- [ ] On a fresh k3s VM, time sync is not running after boot (`systemd-timesyncd` enabled but dead), so Authelia
+  crash-loops ("system clock is not synchronized accurately enough") until the clock syncs.

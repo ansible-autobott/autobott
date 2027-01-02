@@ -1,5 +1,15 @@
 {% set s = k8s_backup_settings %}
 {% set config = '--config /etc/backup/config.yaml' %}
+{# The claims to mount, each once: those of k8s_backup_claims (a name, or {claim, path}), then those of the SQLite
+   databases #}
+{% set ns = namespace(claims=[]) %}
+{% for entry in k8s_backup_claims %}
+{%   set ns.claims = ns.claims + [(entry.claim if entry is mapping else entry) | string] %}
+{% endfor %}
+{% for db in k8s_backup_sqlite %}
+{%   set ns.claims = ns.claims + [db.claim | string] %}
+{% endfor %}
+{% set claims = ns.claims | unique | list %}
 {#
   One Job per schedule, never two at once. The Job's pod first breaks the locks a killed run left (each pod has a new
   host id, so borg never clears them itself; safe: one writer per repository and cache), then makes the repositories
@@ -118,7 +128,7 @@ spec:
                 - name: secret
                   mountPath: /etc/backup/secret
                   readOnly: true
-{% for claim in k8s_backup_claims %}
+{% for claim in claims %}
                 - name: data-{{ loop.index0 }}
                   mountPath: /data/{{ claim }}
                   readOnly: true
@@ -142,7 +152,7 @@ spec:
                 secretName: backup
                 # 0444, owned by root: ssh takes a key that others can read when the key isn't the user's own
                 defaultMode: 292
-{% for claim in k8s_backup_claims %}
+{% for claim in claims %}
             - name: data-{{ loop.index0 }}
               persistentVolumeClaim:
                 claimName: {{ claim }}

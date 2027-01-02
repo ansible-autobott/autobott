@@ -349,9 +349,17 @@ the volumes), the rest after its databases and claims. `services/vhosts` (per te
   borgmatic configuration), its Secret (the passphrase, the SSH key), its NetworkPolicy and its claims, all labelled
   `autobott-k8s/backup=true`. Its pod runs the image `k8s.backup.image` (autobott's borgmatic image, from
   the `k8s-imgs` repository: the official one needs root) as the app's uid, so it reads the app's claims (mounted read-only at `/data/<claim>`) under `restricted` Pod Security.
-  It dumps the databases from the same Secrets the app reads (`<name>-mariadb`, `<name>-postgres`), over TLS. Each run
+  It backs up a whole claim, or only a sub-folder of one (`{claim, path}` in `k8s_backup_claims`). It dumps the
+  databases from the same Secrets the app reads (`<name>-mariadb`, `<name>-postgres`), over TLS. Each run
   makes a repository that doesn't exist yet, writes one archive `<namespace>-<time>` to each repository, prunes to the
   retention and checks the repositories at `check_frequency`. The schedule runs in `k8s.timezone` (UTC when empty).
+- **SQLite:** an app that keeps a SQLite database in a claim lists it in `k8s_backup_sqlite` (`{name, claim, path}`).
+  The backup dumps it with `sqlite3 .dump` from the claim, mounted read-only: a consistent copy while the app writes
+  (WAL too; a transaction still open is left out), where a copy of the file could be torn. List only what the dump
+  doesn't cover as files: a claim that holds only the database is not in `k8s_backup_claims`; a config folder with
+  other files next to it is listed as `{claim, path}`, or the whole claim with the database files in
+  `exclude_patterns`. A database file that is missing fails that week's backup Job, the whole archive of the namespace for
+  that run (the mount is read-only: borgmatic would otherwise dump a new, empty database).
 - **Two kinds of repositories, as many as wanted:** a list of `{label, path}`. A local one, an absolute host folder:
   the repository is the folder `<path>/<namespace>`, owned by the app's uid, which the volumes helper reserves as the
   claim `backup-repo-<label>`. An SSH one, `ssh://user@host[:port]/path`: the repository is `<path>/<namespace>` on
@@ -376,7 +384,11 @@ the volumes), the rest after its databases and claims. `services/vhosts` (per te
   `borgmatic/mariadb_databases/` and `borgmatic/postgresql_databases/`, one file per database, in a folder named after
   the server's host (`borg list <repo>::<archive> borgmatic` shows them): feed a MariaDB dump to `mariadb` and a PostgreSQL one (custom format) to `pg_restore --clean
   --no-owner`, through `kubectl exec -i` into a pod that has the client and the app's login (e.g. the shared server's
-  pod, with the password from `<name>-mariadb` / `<name>-postgres`).
+  pod, with the password from `<name>-mariadb` / `<name>-postgres`). A SQLite dump is SQL text, under
+  `borgmatic/sqlite_databases/localhost/<name>`: with the app stopped, build a new database from it as the app's uid
+  (`sqlite3 <new file> < <dump>`), then put it in place of the database file and delete the old `-wal` and `-shm`
+  files next to it. Or, with the same borgmatic configuration, `borgmatic restore --archive latest --database <name>
+  --restore-path <new file>`.
 - **Turning it off** (`enabled: false`): the helper deletes the CronJob, its ConfigMap, Secret, NetworkPolicy and
   claims, and the volumes helper their PersistentVolumes. A local repository dropped from the list loses its claim only.
 - **What stays on the host:** the repositories with their archives, and the borg cache of each namespace

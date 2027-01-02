@@ -32,9 +32,19 @@
                  'relocated_repo_access_is_ok': true,
                  'archive_name_format': k8s_backup_namespace ~ '-{now:%Y-%m-%dT%H:%M:%S.%f}',
                  'checks': [{'name': 'repository', 'frequency': s.check_frequency | string}]} %}
-{% if k8s_backup_claims | length > 0 %}
-{%   set config = config | combine({'source_directories': k8s_backup_claims | map('regex_replace', '^', '/data/') | list}) %}
+{# The files to back up: a whole claim, /data/<claim>, or a sub-folder of one, /data/<claim>/<path> #}
+{% set ns.sources = [] %}
+{% for entry in k8s_backup_claims %}
+{%   set ns.sources = ns.sources + ['/data/' ~ ((entry.claim ~ '/' ~ entry.path) if entry is mapping else entry)] %}
+{% endfor %}
+{% if ns.sources %}
+{%   set config = config | combine({'source_directories': ns.sources}) %}
 {% endif %}
+{# The SQLite databases, dumped with sqlite3 .dump from the claims mounted read-only #}
+{% set ns.sqlite = [] %}
+{% for db in k8s_backup_sqlite %}
+{%   set ns.sqlite = ns.sqlite + [{'name': db.name | string, 'path': '/data/' ~ db.claim ~ '/' ~ db.path}] %}
+{% endfor %}
 {# A kind set to 0 is left out: borg keeps none of it #}
 {% set ns.retention = {} %}
 {% for key, value in s.retention | dictsort if value | int > 0 %}
@@ -57,6 +67,9 @@
 {% endif %}
 {% if ns.postgres %}
 {%   set config = config | combine({'postgresql_databases': ns.postgres}) %}
+{% endif %}
+{% if ns.sqlite %}
+{%   set config = config | combine({'sqlite_databases': ns.sqlite}) %}
 {% endif %}
 ---
 # borgmatic's configuration (config.yaml, mounted at /etc/backup/config.yaml) and the passwd line of the backup's uid

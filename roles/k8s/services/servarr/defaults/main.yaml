@@ -90,10 +90,58 @@ k8s_servarr_defaults:
       username: transmission
       password: ""
 
+  # The weekly backup of the apps' SQLite databases, a borgmatic CronJob in the namespace (the k8s_backup helper,
+  # roles/k8s/foundation/_helpers/k8s_backup). Only a consistent dump of each present app's main database (its db_file
+  # below, in the app's config folder): no config files, media or logs.db. Off by default. Every present app must run
+  # as the role's uid and gid (the CronJob runs as them), and must have started once, so its database exists.
+  #   enabled          false: no backup, and the helper deletes what an earlier run made (the host folders stay)
+  #   schedule         cron schedule of the CronJob (five fields), in k8s.timezone (UTC when empty)
+  #   repositories     where the archives go, a list of {label, path}. label: a DNS label of up to 40 characters, unique.
+  #                    path: an absolute host folder (a local repository), or ssh://user@host[:port]/path (a borg
+  #                    server). The repository is <path>/<namespace>, e.g.
+  #                      [{label: local, path: /srv/backups}, {label: offsite, path: "ssh://borg@host/."}]
+  #   passphrase       the repositories' passphrase (inventory secrets). Keep it: the archives can't be read without it
+  #   ssh_key          private SSH key for the ssh:// repositories (inventory secrets); required with one
+  #   known_hosts      known_hosts lines of the SSH hosts (ssh-keyscan -p <port> <host>); required with an ssh://
+  #                    repository: the host key is always checked
+  #   encryption       borg's encryption mode for a new repository
+  #   retention        the archives to keep: keep_daily, keep_weekly, keep_monthly, keep_yearly (0: none of that kind)
+  #   check_frequency  how often borg checks each repository, e.g. "4 weeks"
+  #   exclude_patterns borg patterns of files to leave out, by their path in the pod
+  #   healthchecks_url optional https:// URL (port 443: the NetworkPolicy lets no other out) pinged at each run's
+  #                    start, end and failure (healthchecks.io); empty: none
+  #   timeout          seconds a run may take, then Kubernetes stops it (the Job's activeDeadlineSeconds)
+  #   resources        requests and limits of the backup container
+  backup:
+    enabled: false
+    schedule: "0 3 * * 0"
+    repositories: []
+    passphrase: ""
+    ssh_key: ""
+    known_hosts: ""
+    encryption: repokey-blake2
+    retention:
+      keep_daily: 0
+      keep_weekly: 4
+      keep_monthly: 6
+      keep_yearly: 1
+    check_frequency: 4 weeks
+    exclude_patterns: []
+    healthchecks_url: ""
+    timeout: 21600
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        memory: 1Gi
+
   apps:
     sonarr:
       # present or absent: absent deletes the app, its config directory stays on the host
       state: absent
+      # The app's main SQLite database in its config folder, the file the backup dumps (not logs.db). Fixed by the app.
+      db_file: sonarr.db
       # ghcr.io/home-operations/sonarr: the last v4 build. v5 is a pre-release whose database upgrade is one way.
       version: 4.0.20.3012
       port: 8989
@@ -114,6 +162,7 @@ k8s_servarr_defaults:
     # Same settings as sonarr
     radarr:
       state: absent
+      db_file: radarr.db
       # ghcr.io/home-operations/radarr: upstream's stable release
       version: 6.4.4.10685
       port: 7878
@@ -130,6 +179,7 @@ k8s_servarr_defaults:
 
     lidarr:
       state: absent
+      db_file: lidarr.db
       # ghcr.io/home-operations/lidarr: develop channel, the image has no stable builds
       version: 3.1.6.5078
       port: 8686
@@ -146,6 +196,8 @@ k8s_servarr_defaults:
 
     whisparr:
       state: absent
+      # Whisparr v2 names its database whisparr2.db
+      db_file: whisparr2.db
       # ghcr.io/home-operations/whisparr: nightly channel, as in autobott
       version: 2.0.0.2151
       port: 6969
@@ -162,6 +214,7 @@ k8s_servarr_defaults:
 
     prowlarr:
       state: absent
+      db_file: prowlarr.db
       # ghcr.io/home-operations/prowlarr: upstream's stable release
       version: 2.6.5.5623
       port: 9696

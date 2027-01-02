@@ -57,8 +57,19 @@ k8s_backup_settings:
 k8s_backup_uid: 0
 k8s_backup_gid: 0
 
-# The claims of the namespace to back up, each mounted read-only at /data/<claim>, e.g. [data]
+# What to back up of the namespace's claims. An entry is a claim name (the whole claim, /data/<claim>) or
+# {claim, path}: only the sub-folder <path> of the claim (relative, no '..'), /data/<claim>/<path>. E.g.
+#   [data]  or  [{claim: data, path: config}]
 k8s_backup_claims: []
+
+# The SQLite databases to dump (sqlite3 .dump, a consistent copy while the app writes), a list of {name, claim, path}.
+# name: a unique DNS label, the dump's name in the archive. claim: the claim of the namespace that holds the database.
+# path: the database file, relative to the claim (no '..'). E.g.
+#   [{name: sonarr, claim: config, path: sonarr.db}]
+# Every claim of both lists is mounted once, read-only, at /data/<claim>; only the files of k8s_backup_claims are
+# backed up as files. So an app whose claim holds only the database (and its -wal, -shm files) lists the claim here
+# and not in k8s_backup_claims: the archive has the dump, not the live file.
+k8s_backup_sqlite: []
 
 # The databases to dump, by the names given to the MariaDB and PostgreSQL helpers (k8s_mariadb_names,
 # k8s_postgres_names): the backup reads the Secrets <name>-mariadb and <name>-postgres of the namespace

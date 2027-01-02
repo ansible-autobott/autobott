@@ -103,6 +103,30 @@
               {{ k8s_servarr_config.apps | dict2items | selectattr('value.state', 'equalto', 'absent')
                  | map(attribute='key') | list }}
 
+        # One CronJob, run as the role's uid:gid, reads every app's config folder (mode 0750, owned by the app's uid:gid)
+        - name: Fail if an app runs as another user than the backup
+          when: k8s_servarr_config.backup.enabled | bool
+          ansible.builtin.assert:
+            that:
+              - k8s_servarr_other_user | length == 0
+            fail_msg: >-
+              k8s_servarr.backup.enabled: the backup runs as the role's uid {{ k8s_servarr_config.uid }} and gid
+              {{ k8s_servarr_config.gid }} and can't read the config folder of {{ k8s_servarr_other_user | join(', ') }},
+              which runs as another uid or gid. Set the same uid and gid for every app (k8s_servarr.uid, k8s_servarr.gid),
+              or turn the backup off.
+            quiet: true
+          vars:
+            k8s_servarr_other_user: >-
+              {%- set ns = namespace(apps=[]) -%}
+              {%- for app in k8s_servarr_present -%}
+              {%-   set settings = k8s_servarr_config.apps[app] -%}
+              {%-   if settings.uid | default(k8s_servarr_config.uid) | string != k8s_servarr_config.uid | string
+                       or settings.gid | default(k8s_servarr_config.gid) | string != k8s_servarr_config.gid | string -%}
+              {%-     set ns.apps = ns.apps + [app] -%}
+              {%-   endif -%}
+              {%- endfor -%}
+              {{ ns.apps }}
+
         # The route helper checks the rest of each route. The hosts default to none: a route without one would be the
         # cluster's catch-all, which is the front page's.
         - name: Fail if a present app's route has no host
@@ -188,13 +212,25 @@
             k8s_namespace_owner: servarr
             k8s_namespace_pod_security: "{{ k8s_servarr_config.pod_security }}"
 
+        # Checks the backup settings before any host folder exists, and gives k8s_backup_volumes (the backup's cache and
+        # local repositories).
+        - name: The host folders of the backup
+          ansible.builtin.import_role:
+            name: k8s_backup
+            tasks_from: volumes
+          vars:
+            k8s_backup_namespace: "{{ k8s_servarr_config.namespace }}"
+            k8s_backup_settings: "{{ k8s_servarr_config.backup }}"
+            k8s_backup_uid: "{{ k8s_servarr_config.uid }}"
+            k8s_backup_gid: "{{ k8s_servarr_config.gid }}"
+
         # Only the present apps' config directories: the PVs of the absent ones go
         - name: Reserve the host directories of the apps as PersistentVolumes
           ansible.builtin.import_role:
             name: k8s_volumes
           vars:
             k8s_volumes_namespace: "{{ k8s_servarr_config.namespace }}"
-            k8s_volumes_list: "{{ k8s_servarr_volumes }}"
+            k8s_volumes_list: "{{ k8s_servarr_volumes + k8s_backup_volumes }}"
 
         # The Deployment goes first: its claim is only deleted once the pod no longer uses it. Root has already
         # dropped the claim's PV, which goes with the claim; the config directory stays on the host. The app's route
@@ -269,6 +305,26 @@
                | map('ansible.builtin.from_yaml_all') | map('list') | flatten(levels=1) }}
           loop_control:
             label: "{{ item.kind }}/{{ item.metadata.name }}"
+
+        # The weekly dump of the present apps' SQLite databases, after the apps are applied (an app that never started
+        # has no database yet: the run succeeds, but the scheduled backup Job fails, see kubectl -n <namespace> get jobs
+        # and its logs); with backup.enabled false, the helper deletes what an earlier run made.
+        - name: The backup of the apps
+          ansible.builtin.import_role:
+            name: k8s_backup
+          vars:
+            k8s_backup_namespace: "{{ k8s_servarr_config.namespace }}"
+            k8s_backup_settings: "{{ k8s_servarr_config.backup }}"
+            k8s_backup_uid: "{{ k8s_servarr_config.uid }}"
+            k8s_backup_gid: "{{ k8s_servarr_config.gid }}"
+            k8s_backup_claims: []
+            k8s_backup_sqlite: >-
+              {%- set ns = namespace(dbs=[]) -%}
+              {%- for app in k8s_servarr_present -%}
+              {%-   set ns.dbs = ns.dbs + [{'name': app, 'claim': app ~ '-config',
+                                            'path': k8s_servarr_config.apps[app].db_file}] -%}
+              {%- endfor -%}
+              {{ ns.dbs }}
 
         # After the Deployments: the apps are ready and have written their API keys. Not in check mode: a new app
         # has no config.xml yet, and the API calls would change the apps.

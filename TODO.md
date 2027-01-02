@@ -122,8 +122,11 @@ and `todo list --json` cover the common actions — run `todo --help`.
 
 ## Next roles
 
-- [ ] Back up the next roles with the `k8s_backup` helper: immich, zitadel, romm, authelia (SQLite: needs a
-  `sqlite_databases` input), etnafinance, dashi, aether, minecraft, the servarr configs, the jellyfin config
+- [x] Back up servarr (SQLite dumps), authelia and jellyfin (config) with the `k8s_backup` helper
+- [ ] Back up the next roles with the `k8s_backup` helper: immich, zitadel, romm, dashi, aether, minecraft
+- [ ] Back up etnafinance: waiting for its real k8s role (today a placeholder: nginx serves a static page, with no
+  image, volume or database). Its backup will cover its data folder, with its own dumps kept, plus a dump of its
+  SQLite database
 - [ ] Back up the shared PostgreSQL and MariaDB servers themselves (CNPG Barman plugin / mariadb-operator Backup)
 
 ## Untested on a cluster
@@ -138,6 +141,15 @@ and `todo list --json` cover the common actions — run `todo --help`.
   - the quota check with `backup.resources: {limits: null}`
   - turning a backup off, and dropping one repository
   - the VM's `k8s.yaml` has the test block; fill the `known_hosts` placeholders first (`ssh-keyscan -t ed25519 10.0.2.15`)
+- [ ] The SQLite dumps and sub-folder claims (`k8s_backup_sqlite`, `{claim, path}`) were never run on a cluster either.
+  Check:
+  - an archive with only the databases (no claims): the DB-only archive
+  - the first run of each of servarr, authelia and jellyfin, and the dump paths in their archives
+  - a restore of one dump (`sqlite3 <new file> < <dump>`)
+- [ ] A database path that moves with an app's version (jellyfin's `data/jellyfin.db` for 12.2, the *arr `db_file`
+  names) fails the backup Job after an upgrade. Check it on each version bump.
+- [ ] A volume of the role named `backup-cache` or `backup-repo-*` would clash with the helper's claims. No check
+  exists yet.
 
 ## Other findings
 

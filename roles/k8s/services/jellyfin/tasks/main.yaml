@@ -132,12 +132,24 @@
             k8s_namespace_owner: jellyfin
             k8s_namespace_pod_security: "{{ k8s_jellyfin_config.pod_security }}"
 
+        # Checks the backup settings before any host folder exists, and gives k8s_backup_volumes (the backup's cache and
+        # local repositories).
+        - name: The host folders of the backup
+          ansible.builtin.import_role:
+            name: k8s_backup
+            tasks_from: volumes
+          vars:
+            k8s_backup_namespace: "{{ k8s_jellyfin_config.namespace }}"
+            k8s_backup_settings: "{{ k8s_jellyfin_config.backup }}"
+            k8s_backup_uid: "{{ k8s_jellyfin_config.uid }}"
+            k8s_backup_gid: "{{ k8s_jellyfin_config.gid }}"
+
         - name: Reserve the host directories of the app as PersistentVolumes
           ansible.builtin.import_role:
             name: k8s_volumes
           vars:
             k8s_volumes_namespace: "{{ k8s_jellyfin_config.namespace }}"
-            k8s_volumes_list: "{{ k8s_jellyfin_volumes }}"
+            k8s_volumes_list: "{{ k8s_jellyfin_volumes + k8s_backup_volumes }}"
 
         # One template per resource kind, applied in the order of k8s_jellyfin_manifests: the NetworkPolicies first, so
         # the pod never starts unisolated; the claims and the Service before the routes and the Deployment. The
@@ -187,6 +199,25 @@
                | map('ansible.builtin.from_yaml_all') | map('list') | flatten(levels=1) }}
           loop_control:
             label: "{{ item.kind }}/{{ item.metadata.name }}"
+
+        # The weekly backup of the config folder and the dump of jellyfin.db, after Jellyfin is applied (it has created
+        # the database); with backup.enabled false, the helper deletes what an earlier run made. The database is in the
+        # data folder, not in the config one: the helper mounts the claim data for the dump, and saves of it only the
+        # dump. Nothing else of the data folder (metadata, plugins), the cache, the log or the media is backed up.
+        - name: The backup of jellyfin
+          ansible.builtin.import_role:
+            name: k8s_backup
+          vars:
+            k8s_backup_namespace: "{{ k8s_jellyfin_config.namespace }}"
+            k8s_backup_settings: "{{ k8s_jellyfin_config.backup }}"
+            k8s_backup_uid: "{{ k8s_jellyfin_config.uid }}"
+            k8s_backup_gid: "{{ k8s_jellyfin_config.gid }}"
+            k8s_backup_claims: >-
+              {{ ['config'] if 'config' in k8s_jellyfin_own_dirs else [{'claim': 'data', 'path': 'config'}] }}
+            k8s_backup_sqlite:
+              - name: jellyfin
+                claim: data
+                path: data/jellyfin.db
 
     # ==========================================================================================================
     # Remove

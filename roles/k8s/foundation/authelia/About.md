@@ -84,6 +84,30 @@ Users and sessions are its own: nothing is shared with a bare-OS Authelia.
   missing, and autobott's host-less catch-all answers. The app roles fail while their routes still say `sso: true`:
   take it off, or deploy Authelia again.
 
+## Backups
+
+Off by default. With `backup.enabled: true` in `k8s_authelia`, the `k8s_backup` helper puts a borgmatic CronJob
+`backup` in the namespace, weekly by default (`0 3 * * 0`). Each run archives:
+
+- the data folder (the claim `data`, read-only, at `/data/data` in the backup pod: `exclude_patterns` use that path):
+  `notification.txt` and the rest, and
+- a consistent dump of the SQLite database `db.sqlite3` (TOTP registrations, ...), made while Authelia runs.
+
+The default `exclude_patterns` leave the live `db.sqlite3`, `db.sqlite3-wal` and `db.sqlite3-shm` out of the files, so
+the archive holds the dump, not a torn copy. A list in the inventory replaces the default: keep those three in it. The
+database is encrypted with `secrets.storage_encryption_key`: keep that key with the archives, a restore needs it.
+Restore: with Authelia stopped, build a new database from the dump (`sqlite3 <new file> < <dump>`, as `uid`), put it
+in place of `db.sqlite3` in `data_dir` and delete the old `db.sqlite3-wal` and `db.sqlite3-shm`. Never feed the dump
+into the existing file: that fails and leaves old and restored rows mixed (see "Backups" in `roles/k8s/About.md`).
+
+The CronJob runs as Authelia's `uid` and `gid`. If `db.sqlite3` is missing (Authelia never started) the backup Job
+fails, not the Ansible run. The archives go to every repository of `backup.repositories`: a host folder
+(`<path>/authelia`) and/or a borg server over SSH. With `backup.enabled: false` the helper deletes what an earlier run
+made; the host folders (repositories, cache) stay, as do they when Authelia is removed.
+
+The settings, the repositories, retention and the restore: "Backups" in `roles/k8s/About.md` and the header of
+`roles/k8s/foundation/_helpers/k8s_backup/tasks/main.yaml`.
+
 ## Configuration Reference
 
 | Setting (`k8s_authelia.*`) | Default | Purpose |
@@ -102,6 +126,7 @@ Users and sessions are its own: nothing is shared with a bare-OS Authelia.
 | `smtp` | `address: ""`: no mail, `notification.txt` | `{address, timeout, username, password, sender, identifier}` |
 | `log_level` | `info` | |
 | `route` | `{tls: host, link: true, title: Authelia}` | the portal's route: its certificate (`host` or `"off"`) and its front-page entry |
+| `backup` | off | the weekly backup of the data folder and a dump of `db.sqlite3` (see "Backups") |
 | `resources` | 10m CPU / 64Mi requested, 256Mi limit | |
 
 `smtp` keeps the bare-OS keys and defaults (`timeout: 5s`, `sender: "Authelia <admin@example.com>"`,

@@ -119,6 +119,35 @@ apps have no login of their own.
     Entries under other names, and the sync level, categories, priority and tags of an entry, stay as set in the UI.
   - Skipped in check mode: a new app has no `config.xml` yet, and the API calls would change the apps.
 
+## Backups
+
+Off by default. With `backup.enabled: true` in `k8s_servarr`, the `k8s_backup` helper puts a borgmatic CronJob `backup`
+in the namespace, weekly by default (`0 3 * * 0`). Each run archives only a dump of the main SQLite database of every
+present app: `sonarr.db`, `radarr.db`, `lidarr.db`, `whisparr2.db` and `prowlarr.db` (`apps.<app>.db_file`, the name the
+app gives it, checked by starting each pinned image once). The dump is consistent while the app runs. Nothing else is
+backed up, by choice: not the config folders (`config.xml` with the API key, the backups the apps make themselves), not
+`logs.db`, and never the media or downloads. Restore: with the app stopped, build a new
+database from the dump (`sqlite3 <new file> < <dump>`, as the role's `uid`), put it in place of `<db_file>` in the app's
+config folder and delete the old `<db_file>-wal` and `<db_file>-shm`. Never feed the dump into the existing file: that
+fails and leaves old and restored rows mixed (see "Backups" in `roles/k8s/About.md`).
+
+- **One uid.** The CronJob runs as the role's `uid` and `gid`, and every config folder is mode 0750 for its app's uid and
+  gid. With `backup.enabled`, a present app with another `uid` or `gid` fails the run before anything changes, naming
+  the apps: give them all the same user. Apps migrated from autobott under their own users (see below) can't be backed
+  up until they are moved to one.
+- **An app that never started fails the backup Job, not the run.** The role only applies the CronJob: it runs no
+  backup and never reads the databases, so the deploy succeeds. The backup mounts the config folders read-only and can't
+  create a database, so when the scheduled Job runs and a present app's `db_file` is missing, that Job fails and the
+  whole servarr archive of that week is lost, the other apps' dumps too. See it with
+  `kubectl -n <namespace> get jobs` and the Job's logs (`kubectl -n <namespace> logs job/<job>`). Set the app to
+  `absent` to leave it out, or let it start once.
+- The archives go to every repository of `backup.repositories`: a host folder (`<path>/servarr`) and/or a borg server
+  over SSH. With `backup.enabled: false` the helper deletes what an earlier run made; the host folders (repositories,
+  cache) stay, as do they when servarr is removed.
+
+The settings, the repositories, retention and the restore: "Backups" in `roles/k8s/About.md` and the header of
+`roles/k8s/foundation/_helpers/k8s_backup/tasks/main.yaml`.
+
 ## Migrating from autobott
 
 For each app, on a host where autobott installed it:
@@ -164,8 +193,10 @@ For each app, on a host where autobott installed it:
 | `apps.<app>.version` | see the table above | image tag |
 | `apps.<app>.port` | app port | Service port |
 | `apps.<app>.config_dir` | `""` (`<data_dir>/<app>`) | the app's config directory |
+| `backup` | off | the weekly dump of the present apps' SQLite databases (see "Backups") |
 | `apps.<app>.volumes` | `[]` | names of the shared volumes it mounts |
 | `apps.<app>.route` | `{hosts: []}` | its route; `hosts` is required, `sso: true` and the TLS above by default |
+| `apps.<app>.db_file` | app's database name | the SQLite file in the config directory that the backup dumps (`sonarr.db`, ...) |
 | `apps.<app>.uid`, `gid`, `umask` | role values | per-app override |
 | `apps.<app>.resources` | 10m CPU / 128Mi requested, 1Gi limit | |
 

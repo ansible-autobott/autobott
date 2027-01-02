@@ -3,9 +3,10 @@
 # Backup helper: a namespace's folders and databases, backed up with borgmatic on a schedule, run as root
 # ============================================================================================================
 # With the admin kubeconfig (k8s_admin_access): a CronJob backup in the namespace whose pod runs borgmatic (the image
-# k8s.backup.image) as the app's uid. On schedule it backs up the claims of k8s_backup_claims (read-only), dumps the
-# databases of k8s_backup_mariadb_names and k8s_backup_postgres_names (read from their Secrets <name>-mariadb and
-# <name>-postgres), and writes one archive to each repository of the settings: a local one, a host folder
+# k8s.backup.image) as the app's uid. On schedule it backs up the claims (or sub-folders of them) of k8s_backup_claims,
+# dumps the SQLite databases of k8s_backup_sqlite (files on the claims) and the databases of k8s_backup_mariadb_names
+# and k8s_backup_postgres_names (read from their Secrets <name>-mariadb and <name>-postgres), with every claim mounted
+# read-only, and writes one archive to each repository of the settings: a local one, a host folder
 # <path>/<namespace>, or an SSH one, <path>/<namespace> on a borg server. Then it prunes to the retention and checks
 # the repositories now and then. Next to the CronJob: the ConfigMap backup (borgmatic's configuration, a passwd line),
 # the Secret backup (the passphrase, the SSH key and known hosts), the NetworkPolicy backup, and the claims
@@ -16,7 +17,8 @@
 # and the cache (<k8s.backup.cache_dir>/<namespace>).
 #
 # Inputs (defaults/main.yaml): k8s_backup_namespace, k8s_backup_settings (the role's backup settings, their fields are
-# listed there), k8s_backup_uid, k8s_backup_gid, k8s_backup_claims, k8s_backup_mariadb_names,
+# listed there), k8s_backup_uid, k8s_backup_gid, k8s_backup_claims (claim names, or {claim, path} for a sub-folder),
+# k8s_backup_sqlite ({name, claim, path} of each SQLite database), k8s_backup_mariadb_names,
 # k8s_backup_postgres_names. Reads k8s_config (backup, timezone, mariadb, postgres) and k8s_admin_access
 # (vars/k8s.yaml).
 # Output (tasks/volumes.yaml): k8s_backup_volumes, the host folders for the volumes helper.
@@ -57,8 +59,13 @@
 #       k8s_backup_claims: [data]
 #       k8s_backup_postgres_names: [myapp]
 #
-# Restore: borg extract of the files, and of the dumps (borgmatic/...) fed to mariadb or pg_restore; see "Backups" in
-# roles/k8s/About.md.
+# An app with SQLite: its dump, and of the claim only a sub-folder as files (a whole claim: just its name):
+#
+#       k8s_backup_claims: [{claim: data, path: config}]
+#       k8s_backup_sqlite: [{name: myapp, claim: data, path: data/myapp.db}]
+#
+# Restore: borg extract of the files, and of the dumps (borgmatic/...) fed to mariadb, pg_restore or sqlite3; see
+# "Backups" in roles/k8s/About.md.
 
 # Again here, with the checks of the settings: the role may back up several namespaces, each with its own folders
 - name: The settings and the host folders of the backup
@@ -81,22 +88,83 @@
       {{ k8s_backup_mariadb_names | to_json }}, {{ k8s_backup_postgres_names | to_json }}).
     quiet: true
 
+# The claims and the SQLite databases. A path inside a claim: relative, no empty, '.' or '..' part, no trailing '/'.
+# The messages show the names, not the entries.
 - name: Fail if what to back up is not valid
   when: k8s_backup_settings.enabled | bool
-  ansible.builtin.assert:
-    that:
-      - k8s_backup_claims is sequence and k8s_backup_claims is not string and k8s_backup_claims is not mapping
-      - k8s_backup_claims | map('string') | reject('match', '^[a-z0-9]([-a-z0-9]*[a-z0-9])?\Z') | list | length == 0
-      - k8s_backup_claims | map('string') | select('match', 'backup-') | list | length == 0
-      - k8s_backup_claims | unique | length == k8s_backup_claims | length
-      - >-
-        (k8s_backup_claims + k8s_backup_mariadb_names + k8s_backup_postgres_names) | length > 0
-    fail_msg: >-
-      The backup of {{ k8s_backup_namespace }}: k8s_backup_claims must be a list of unique claim names of the
-      namespace, DNS labels not starting with backup- (got {{ k8s_backup_claims | to_json }}), and there must be a
-      claim or a database to back up (databases: {{ (k8s_backup_mariadb_names + k8s_backup_postgres_names)
-      | to_json }}).
-    quiet: true
+  vars:
+    k8s_backup_dns_label: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?\Z'
+    k8s_backup_rel_path: '^[^/\n]+(/[^/\n]+)*\Z'
+    k8s_backup_dot_part: '(^|/)\.\.?(/|\Z)'
+    k8s_backup_subfolders: "{{ k8s_backup_claims | select('mapping') | list }}"
+    k8s_backup_claim_names: >-
+      {{ k8s_backup_claims | reject('mapping') | map('string') | list
+         + k8s_backup_subfolders | map(attribute='claim', default='') | map('string') | list }}
+    k8s_backup_sources: >-
+      {%- set ns = namespace(sources=[]) -%}
+      {%- for entry in k8s_backup_claims -%}
+      {%-   set ns.sources = ns.sources + [(entry.claim | default('') ~ '/' ~ entry.path | default(''))
+                                           if entry is mapping else entry | string] -%}
+      {%- endfor -%}
+      {{ ns.sources }}
+    k8s_backup_sqlite_names: "{{ k8s_backup_sqlite | select('mapping') | map(attribute='name', default='') | map('string') | list }}"
+    k8s_backup_sqlite_claims: "{{ k8s_backup_sqlite | select('mapping') | map(attribute='claim', default='') | map('string') | list }}"
+    k8s_backup_sqlite_paths: "{{ k8s_backup_sqlite | select('mapping') | map(attribute='path', default='') | map('string') | list }}"
+  block:
+    - name: Fail if the claims to back up are not valid
+      ansible.builtin.assert:
+        that:
+          - k8s_backup_claims is sequence and k8s_backup_claims is not string and k8s_backup_claims is not mapping
+          - k8s_backup_claims | reject('string') | reject('mapping') | list | length == 0
+          - k8s_backup_subfolders | rejectattr('claim', 'defined') | list | length == 0
+          - k8s_backup_subfolders | rejectattr('path', 'defined') | list | length == 0
+          - k8s_backup_claim_names | reject('match', k8s_backup_dns_label) | list | length == 0
+          - k8s_backup_claim_names | select('match', 'backup-') | list | length == 0
+          - >-
+            k8s_backup_subfolders | map(attribute='path') | map('string') | reject('match', k8s_backup_rel_path)
+            | list | length == 0
+          - >-
+            k8s_backup_subfolders | map(attribute='path') | map('string') | select('search', k8s_backup_dot_part)
+            | list | length == 0
+          - k8s_backup_sources | unique | length == k8s_backup_sources | length
+        fail_msg: >-
+          The backup of {{ k8s_backup_namespace }}: k8s_backup_claims must be a list of claims of the namespace, each
+          a claim name or {claim, path} (a sub-folder: a relative path without '..'), the claim names DNS labels not
+          starting with backup-, no entry twice (claims: {{ k8s_backup_claim_names | to_json }}).
+        quiet: true
+
+    - name: Fail if the SQLite databases are not valid
+      ansible.builtin.assert:
+        that:
+          - k8s_backup_sqlite is sequence and k8s_backup_sqlite is not string and k8s_backup_sqlite is not mapping
+          - k8s_backup_sqlite | reject('mapping') | list | length == 0
+          - k8s_backup_sqlite | rejectattr('name', 'defined') | list | length == 0
+          - k8s_backup_sqlite | rejectattr('claim', 'defined') | list | length == 0
+          - k8s_backup_sqlite | rejectattr('path', 'defined') | list | length == 0
+          - k8s_backup_sqlite_names | reject('match', k8s_backup_dns_label) | list | length == 0
+          - k8s_backup_sqlite_names | unique | length == k8s_backup_sqlite_names | length
+          - k8s_backup_sqlite_claims | reject('match', k8s_backup_dns_label) | list | length == 0
+          - k8s_backup_sqlite_claims | select('match', 'backup-') | list | length == 0
+          - k8s_backup_sqlite_paths | reject('match', k8s_backup_rel_path) | list | length == 0
+          - k8s_backup_sqlite_paths | select('search', k8s_backup_dot_part) | list | length == 0
+        fail_msg: >-
+          The backup of {{ k8s_backup_namespace }}: k8s_backup_sqlite must be a list of {name, claim, path}, name a
+          unique DNS label, claim a claim of the namespace (a DNS label not starting with backup-), path the database
+          file relative to the claim, without '..' (names: {{ k8s_backup_sqlite_names | to_json }}, claims:
+          {{ k8s_backup_sqlite_claims | to_json }}).
+        quiet: true
+
+    - name: Fail if there is nothing to back up
+      ansible.builtin.assert:
+        that:
+          - >-
+            (k8s_backup_claims + k8s_backup_sqlite + k8s_backup_mariadb_names + k8s_backup_postgres_names)
+            | length > 0
+        fail_msg: >-
+          The backup of {{ k8s_backup_namespace }} has nothing to back up: list a claim (k8s_backup_claims), a SQLite
+          database (k8s_backup_sqlite) or a MariaDB or PostgreSQL database (k8s_backup_mariadb_names,
+          k8s_backup_postgres_names).
+        quiet: true
 
 - name: As root, the backup of {{ k8s_backup_namespace }}
   module_defaults:

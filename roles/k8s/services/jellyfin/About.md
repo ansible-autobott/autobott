@@ -33,6 +33,32 @@ settings.
   and DLNA and client auto-discovery (they need the host network or multicast). Clients connect through the Ingress;
   set `published_url` to the URL they should use.
 
+## Backups
+
+Off by default. With `backup.enabled: true` in `k8s_jellyfin`, the `k8s_backup` helper puts a borgmatic CronJob
+`backup` in the namespace, weekly by default (`0 3 * * 0`). Each run archives, as the user's choice, the config only:
+
+- the config folder (`system.xml`, `encoding.xml`, `database.xml`, ...): the claim `config` when `config_dir` is set,
+  else the sub-folder `config` of the claim `data` (at `/data/data/config` in the backup pod: `exclude_patterns` use
+  that path), and
+- a consistent dump of the SQLite database `jellyfin.db` (users, libraries, watch state), made while Jellyfin runs. The
+  database is in the data folder (`<data_dir>/data/jellyfin.db`), not in the config one: the helper mounts the claim
+  `data` read-only for the dump, and the archive holds nothing else of it.
+
+Not backed up: metadata and images (`<data_dir>/metadata`), plugins, the cache, the log and the media. A library
+rescan rebuilds the metadata and images; the media are shared storage. Restore: with Jellyfin
+stopped, build a new database from the dump (`sqlite3 <new file> < <dump>`, as Jellyfin's uid), put it in place of
+`jellyfin.db` in `<data_dir>/data` and delete the old `jellyfin.db-wal` and `jellyfin.db-shm`. Never feed the dump
+into the existing file: that fails and leaves old and restored rows mixed (see "Backups" in `roles/k8s/About.md`).
+
+The CronJob runs as Jellyfin's `uid` and `gid`. If `jellyfin.db` is missing (Jellyfin never started) the backup Job
+fails, not the Ansible run. The archives go to every repository of `backup.repositories`: a host folder
+(`<path>/jellyfin`) and/or a borg server over SSH. With `backup.enabled: false` the helper deletes what an earlier run
+made; the host folders (repositories, cache) stay, as do they when Jellyfin is removed.
+
+The settings, the repositories, retention and the restore: "Backups" in `roles/k8s/About.md` and the header of
+`roles/k8s/foundation/_helpers/k8s_backup/tasks/main.yaml`.
+
 ## Migrating from the Debian package (autobott)
 
 1. Stop and disable the bare-OS server: `systemctl disable --now jellyfin` (and turn off its autobott role,
@@ -66,5 +92,6 @@ settings.
 | `volumes` | `[]` | media: `{name, path, read_only: true, create: false}` |
 | `allowed_namespaces` | `[]` | namespaces allowed to port 8096 |
 | `published_url` | `""` | `JELLYFIN_PublishedServerUrl` |
+| `backup` | off | the weekly backup of the config folder and `jellyfin.db` (see "Backups") |
 | `resources` | 100m CPU / 512Mi requested, 4Gi limit | |
 

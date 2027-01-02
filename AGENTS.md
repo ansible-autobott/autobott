@@ -301,7 +301,9 @@ Key rules:
   off by default (`enabled`, `repositories`, `passphrase`, `ssh_key`, ...). The role imports `k8s_backup` with
   `tasks_from: volumes` before `k8s_volumes` (it checks the settings and gives `k8s_backup_volumes`, which the role
   adds to `k8s_volumes_list`), and `k8s_backup` itself after its workload (`k8s_backup_claims`,
-  `k8s_backup_postgres_names` / `k8s_backup_mariadb_names`). Each repository needs its own SSH key. See "Backups" in
+  `k8s_backup_postgres_names` / `k8s_backup_mariadb_names`). A claim is backed up whole or only a sub-folder
+  (`{claim, path}`), and a SQLite database is dumped, not copied (`k8s_backup_sqlite`: `{name, claim, path}`; a
+  missing file fails the backup Job). Each repository needs its own SSH key. See "Backups" in
   `roles/k8s/About.md` and `roles/k8s/services/docmost`
 - Apply manifests as root, one resource per loop item, with server-side apply (field manager `autobott-k8s`) — copy
   the deploy block of `roles/k8s/services/samplecontent`

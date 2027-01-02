@@ -173,17 +173,30 @@
             k8s_namespace_name: "{{ k8s_authelia_config.namespace }}"
             k8s_namespace_owner: authelia
 
+        # Checks the backup settings before any host folder exists, and gives k8s_backup_volumes (the backup's cache and
+        # local repositories).
+        - name: The host folders of the backup
+          ansible.builtin.import_role:
+            name: k8s_backup
+            tasks_from: volumes
+          vars:
+            k8s_backup_namespace: "{{ k8s_authelia_config.namespace }}"
+            k8s_backup_settings: "{{ k8s_authelia_config.backup }}"
+            k8s_backup_uid: "{{ k8s_authelia_config.uid }}"
+            k8s_backup_gid: "{{ k8s_authelia_config.gid }}"
+
         - name: Reserve the data directory as a PersistentVolume
           ansible.builtin.import_role:
             name: k8s_volumes
           vars:
             k8s_volumes_namespace: "{{ k8s_authelia_config.namespace }}"
-            k8s_volumes_list:
-              - name: data
-                path: "{{ k8s_authelia_config.data_dir }}"
-                owner: "{{ k8s_authelia_config.uid }}"
-                group: "{{ k8s_authelia_config.gid }}"
-                mode: "0750"
+            k8s_volumes_list: >-
+              {{ [{'name': 'data',
+                   'path': k8s_authelia_config.data_dir,
+                   'owner': k8s_authelia_config.uid,
+                   'group': k8s_authelia_config.gid,
+                   'mode': '0750'}]
+                 + k8s_backup_volumes }}
 
         # One template per resource kind, applied in the order of k8s_authelia_manifests: the NetworkPolicy first, so
         # nothing but the ingress controller ever reaches Authelia; the ConfigMap, the Secret and the claim before the
@@ -250,6 +263,22 @@
                | map('ansible.builtin.from_yaml_all') | map('list') | flatten(levels=1) }}
           loop_control:
             label: "{{ item.kind }}/{{ item.metadata.name }}"
+
+        # The weekly backup of the data folder and the dump of db.sqlite3, after Authelia is applied (it has created the
+        # database); with backup.enabled false, the helper deletes what an earlier run made.
+        - name: The backup of authelia
+          ansible.builtin.import_role:
+            name: k8s_backup
+          vars:
+            k8s_backup_namespace: "{{ k8s_authelia_config.namespace }}"
+            k8s_backup_settings: "{{ k8s_authelia_config.backup }}"
+            k8s_backup_uid: "{{ k8s_authelia_config.uid }}"
+            k8s_backup_gid: "{{ k8s_authelia_config.gid }}"
+            k8s_backup_claims: [data]
+            k8s_backup_sqlite:
+              - name: authelia
+                claim: data
+                path: db.sqlite3
 
     # ==========================================================================================================
     # Remove

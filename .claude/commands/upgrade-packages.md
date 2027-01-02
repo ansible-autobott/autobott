@@ -1,7 +1,7 @@
 ---
 name: upgrade-packages
 description: Bump pinned upstream package versions across roles to their latest release and refresh the download hashes. Use when the user wants to update pinned dependencies / checksums in the Ansible roles ("upgrade packages", "bump versions", "update checksums").
-argument-hint: "[role ...]  (optional: limit to one or more role names, e.g. authelia prometheus; default = all)"
+argument-hint: "[role ...]  (optional: limit to one or more role names, e.g. authelia node_exporter; default = all)"
 ---
 
 # Upgrade pinned package versions
@@ -15,7 +15,7 @@ The result is meant to be reviewed as a **PR diff**, so correctness of the edits
 more than interactivity. Do **not** commit or push (see [Finish](#finish)).
 
 `$ARGUMENTS` — if given, restrict to the named role(s) (match on the role directory name,
-e.g. `authelia`, `prometheus`, `etnafinance`). If empty, process every role below.
+e.g. `authelia`, `node_exporter`, `etnafinance`). If empty, process every role below.
 
 ## Preflight
 
@@ -82,7 +82,7 @@ For each in-scope role:
    ```bash
    f=$(mktemp)
    curl -fSL "<artifact-url-for-new-version>" -o "$f"
-   sha256sum "$f" | awk '{print $1}'   # or sha1sum for stash
+   sha256sum "$f" | awk '{print $1}'
    ```
    If the download 404s, the filename/tag convention changed upstream — **do not guess**;
    record the role as "failed: URL changed" and move on.
@@ -90,7 +90,7 @@ For each in-scope role:
    - Set `version:` to the new value, **preserving the role's quoting** (some quote it,
      some don't — match what's there).
    - **Append** `  "<new-version>": "<hash>"` to the `<role>_checksums:` map. Keep existing
-     entries (history is intentionally retained — aether/etnafinance/stash keep several).
+     entries (history is intentionally retained — aether/etnafinance keep several).
      Match the existing indent (2 spaces) and the `"key": "value"` quoting.
 6. Record the result for the summary.
 
@@ -101,7 +101,7 @@ For each in-scope role:
 - **Append, don't replace**: add the new checksum entry after the existing ones.
 - **Clean hashes only**: a sha256 is exactly 64 hex chars, a sha1 exactly 40. Emit only the
   hash — no trailing characters. (Some existing entries in the repo have stray trailing dots,
-  e.g. grafana `12.0.2`, etnafiance `0.9.3` — a latent bug; do not copy that pattern, and if
+  e.g. etnafiance `0.9.3` — a latent bug; do not copy that pattern, and if
   you touch such a role you may fix the malformed current entry.)
 - **Version-string format** = whatever makes the role's `url:` template resolve to the real
   tag. If the template is `.../download/v{{version}}/...` store **without** the leading `v`;
@@ -117,19 +117,10 @@ stored version (after the tag transform).
 | web-base/authelia | `authelia_defaults.version` | `authelia_checksums` | sha256 | `gh api repos/authelia/authelia/releases/latest --jq .tag_name` | strip `v` | `https://github.com/authelia/authelia/releases/download/vV/authelia-vV-linux-amd64.tar.gz` |
 | base-services/borg | `borg_defaults.version` | `borg_checksums` | sha256 | `gh api repos/borgbackup/borg/releases/latest --jq .tag_name` | as-is (no `v`) | `https://github.com/borgbackup/borg/releases/download/V/borg-linux-glibc236` |
 | k8s/k3s | `k3s_defaults.version` | `k3s_checksums` | sha256 | see k3s note below | strip `v` (`v1.35.1+k3s1` → `1.35.1+k3s1`) | `https://github.com/k3s-io/k3s/releases/download/vV/k3s` with `+` written as `%2B` — hash from the sidecar: `curl -fsSL https://github.com/k3s-io/k3s/releases/download/vV/sha256sum-amd64.txt \| awk '$2=="k3s"{print $1}'` (no download needed) |
-| servarr/whisparr | `whisparr_defaults.version` | `whisparr_checksums` | sha256 | `gh api repos/Whisparr/Whisparr/releases/latest --jq .tag_name` | strip `v` (`v2.3.0-release.455` → `2.3.0-release.455`) | `https://github.com/Whisparr/Whisparr/releases/download/vV/Whisparr.V.linux-x64.tar.gz` |
-| monitoring/alertmanager | `alertmanager_defaults.version` | `alertmanager_checksums` | sha256 | `gh api repos/prometheus/alertmanager/releases/latest --jq .tag_name` | strip `v` | `https://github.com/prometheus/alertmanager/releases/download/vV/alertmanager-V.linux-amd64.tar.gz` |
-| monitoring/grafana | `grafana_defaults.version` | `grafana_checksums` | sha256 | `gh api repos/grafana/grafana/releases/latest --jq .tag_name` | strip `v` | `https://dl.grafana.com/oss/release/grafana-V.linux-amd64.tar.gz` |
 | monitoring/node_exporter | `node_exporter_defaults.version` | `node_exporter_checksums` | sha256 | `gh api repos/prometheus/node_exporter/releases/latest --jq .tag_name` | strip `v` | `https://github.com/prometheus/node_exporter/releases/download/vV/node_exporter-V.linux-amd64.tar.gz` |
-| monitoring/prometheus | `prometheus_defaults.version` | `prometheus_checksums` | sha256 | `gh api repos/prometheus/prometheus/releases/latest --jq .tag_name` | strip `v` | `https://github.com/prometheus/prometheus/releases/download/vV/prometheus-V.linux-amd64.tar.gz` |
-| servarr/kavita | `kavita_defaults.version` | `kavita_checksums` | sha256 | `gh api repos/Kareadita/Kavita/releases/latest --jq .tag_name` | strip `v` | `https://github.com/Kareadita/Kavita/releases/download/vV/kavita-linux-x64.tar.gz` |
-| servarr/stash | `stash_defaults.version` | `stash_checksums` | **sha1** | `gh api repos/stashapp/stash/releases/latest --jq .tag_name` | strip `v` | `https://github.com/stashapp/stash/releases/download/vV/stash-linux` |
-| servarr/xbvr | `xbvr_defaults.version` | `xbvr_checksums` | sha256 | `gh api repos/xbapps/xbvr/releases/latest --jq .tag_name` | as-is (no `v`) | `https://github.com/xbapps/xbvr/releases/download/V/xbvr_V_linux_x86_64.tar.gz` |
 | webservices/aether | `aether_defaults.version` | `aether_checksums` | sha256 | `gh api repos/aether-music-player/aether-server/releases/latest --jq .tag_name` | strip `v` | `https://github.com/aether-music-player/aether-server/releases/download/vV/aether_V_linux_amd64_v3.deb` |
 | webservices/dashi | `dashi_defaults.version` | `dashi_checksums` | sha256 | `gh api repos/andresbott/dashi/releases/latest --jq .tag_name` | strip `v` | `https://github.com/andresbott/dashi/releases/download/vV/dashi_Linux_x86_64_v3.zip` |
 | webservices/etnafinance | `etnafiance_defaults.version` ⚠ | `etnafiance_checksums` ⚠ | sha256 | `gh api repos/andresbott/etna-finance/releases/latest --jq .tag_name` | strip `v` | `https://github.com/andresbott/etna-finance/releases/download/vV/etna-finance_Linux_x86_64_v3.zip` |
-| webservices/fe26 | `fe26_defaults.version` | `fe26_checksums` | sha256 | `gh api repos/AndresBott/Fe26/releases/latest --jq .tag_name` | as-is (no `v`) | `https://github.com/AndresBott/Fe26/releases/download/V/fe26-linux-amd64` |
-| webservices/phpmyadmin | `phpmyadmin_defaults.version` | `phpmyadmin_checksums` | sha256 | `gh api repos/phpmyadmin/phpmyadmin/releases/latest --jq .tag_name` | `RELEASE_5_2_3` → `5.2.3` (drop `RELEASE_`, `_`→`.`) | `https://files.phpmyadmin.net/phpMyAdmin/V/phpMyAdmin-V-all-languages.zip` |
 
 > **k3s: one minor version at a time.** The role refuses to skip a Kubernetes minor version
 > (1.34 → 1.35 → 1.36) and refuses to go back one. So never take `releases/latest` blindly:
@@ -141,15 +132,6 @@ stored version (after the tag transform).
 > ⚠ **etnafinance uses a misspelled variable prefix** (`etnafiance_`) throughout its role.
 > The role dir is `etnafinance` but the vars are `etnafiance_defaults` / `etnafiance_checksums`
 > / `etnafiance_config`. Edit the misspelled names — do not "correct" them here.
-
-**mediawiki (report-only).** `roles/webservices/mediawiki` is also a checksums-map role
-(`mediawiki_defaults.version`, `mediawiki_checksums`, sha256, tarball at
-`https://releases.wikimedia.org/mediawiki/<MAJOR.MINOR>/mediawiki-V.tar.gz`), **but do not
-auto-bump it.** A MediaWiki bump also needs matching `mediawiki_mobile_frontend_file` and
-`mediawiki_minerva_skin_file` entries plus the corresponding extension/skin tarballs
-committed into the role's `files/` (the download links from ExtensionDistributor expire and
-the filenames embed a snapshot hash). It is also LTS-pinned (1.43 is an LTS line). Report
-current vs. latest and leave it for a human.
 
 ### Worked example (authelia)
 
@@ -254,17 +236,11 @@ noted below.
 | webservices/radicale (pip) | `radicale_defaults.version` | `curl -s https://pypi.org/pypi/radicale/json \| jq -r .info.version` | as-is |
 | tools/cli-apps (yt-dlp) | `ytdlp_defaults.version` | `gh api repos/yt-dlp/yt-dlp/releases/latest --jq .tag_name` | as-is (date tag, e.g. `2026.12.12`) |
 | tools/dev-ai (mcp-inspector, npm) | `mcp_inspector_default_version` | `npm view @modelcontextprotocol/inspector version` | as-is |
-| webservices/homepage (docker) | `homepage_defaults.version` | `gh api repos/gethomepage/homepage/releases/latest --jq .tag_name` | as-is (**with** `v`) |
-| webservices/mealie (docker) | `mealie_defaults.version` | `gh api repos/mealie-recipes/mealie/releases/latest --jq .tag_name` | as-is (**with** `v`) |
-| webservices/immich (docker) | `immich_defaults.version` | `gh api repos/immich-app/immich/releases/latest --jq .tag_name` | as-is (**with** `v`) |
 | webservices/docmost (docker, digest) | `docmost_defaults.version` | `gh api repos/docmost/docmost/releases/latest --jq .tag_name` | strip `v`, then append `@<digest>` (see below) |
 
 - **borgmatic** must stay compatible with the borg it drives (`borg_defaults.version`, borg 1.x
   vs 2.x). Read the borgmatic changelog for a dropped borg version before bumping, and flag a
   borgmatic major bump in the summary.
-- **immich** often ships breaking changes (compose or DB migrations). Bump within the current
-  minor freely; for a new minor, read its release notes and flag "breaking changes" in the
-  summary if they mention any. Never touch the redis / pgvecto-rs images here (see Tier 3).
 - **docmost pins tag + digest** (`0.21.0@sha256:<digest>`). Get the digest of the new tag's
   multi-arch index from Docker Hub without pulling:
   ```bash
@@ -316,8 +292,7 @@ noted below.
   `https://pi.dev/install.sh`. Compare: `curl -fsSL https://pi.dev/install.sh | diff -u roles/tools/dev-ai/files/pi_install.sh -`.
   If it differs, report "pi installer changed — needs review"; **never** replace the file
   automatically (a human must review the script).
-- **Docker side images (report-only)** — `immich` (redis, pgvecto-rs) and `docmost` (postgres,
-  redis) pin `tag@sha256:<digest>` directly in `templates/docker-compose.yml`. A database image
+- **Docker side images (report-only)** — `docmost` (postgres, redis) pins `tag@sha256:<digest>` directly in `templates/docker-compose.yml`. A database image
   bump can need a data migration, so report the image and its current tag only.
 - **servarr/romm (report-only, known bug)** — `romm_defaults.version` is copied from docmost and
   is unused: the compose template runs `rommapp/romm:latest` and `mariadb:latest`. Report
@@ -344,9 +319,8 @@ noted below.
    | Role | Old → New | Hash | Status |
    |---|---|---|---|
    | authelia | 4.39.4 → 4.39.22 | sha256 updated | upgraded |
-   | prometheus | 3.4.2 → 3.14.0 | sha256 updated | upgraded |
-   | fe26 | 1.0.9 → 1.0.9 | — | up to date |
-   | mediawiki | 1.43.0 → 1.44.1 | — | report-only (needs extensions) |
+   | node_exporter | 1.9.1 → 1.10.2 | sha256 updated | upgraded |
+   | dashi | 0.3.0 → 0.3.0 | — | up to date |
    | pcsx2 | v1.6.0 → v2.x | — | report-only (asset changed) |
 
    Group by outcome: **upgraded**, **up to date**, **report-only**, **failed** (with the reason,

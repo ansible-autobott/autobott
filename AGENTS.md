@@ -6,10 +6,12 @@ Ansible playbooks to manage self-hosted services on Debian servers (and basic De
 
 AutoBott automates the installation and configuration of a full self-hosted stack on Debian:
 - Base system hardening, ZFS, VPN (WireGuard/Tailscale), backup (Borg/Borgmatic)
-- Web stack: Caddy, PHP-FPM, Authelia, MariaDB
-- Monitoring: Prometheus, Grafana, Alertmanager, Monit
-- Media/Servarr: Jellyfin, Kavita, Sonarr, Radarr, etc.
-- Productivity: Immich, Docmost, MediaWiki, Homepage
+- Web stack: Caddy, PHP-FPM, Authelia
+- Monitoring: node_exporter, Monit
+- Media: Jellyfin, RomM
+- Productivity: Docmost, Aether, Dashi, Etnafinance, Radicale
+- Kubernetes (k3s): the servarr stack, Transmission, Immich, monitoring, shared MariaDB/PostgreSQL, ... (the native
+  roles of these services were removed)
 - Desktop: KDE, developer tools, desktop apps
 
 ## Documentation
@@ -58,7 +60,7 @@ make vagrant-run VER=13-k3s EXTRA_ARGS="--check --diff"   # dry run, with the di
 make vagrant-destroy
 
 # Secrets
-make encrypt INV=../inventory/main.yaml KEY=mariadb_root_pass VALUE=s3cr3t
+make encrypt INV=../inventory/main.yaml KEY=docmost_db_pass VALUE=s3cr3t
 make decrypt INV=../inventory/main.yaml
 
 # Release (clean git, on main branch)
@@ -130,12 +132,12 @@ A `k8s_clusters` host is in no other host-type group: `base/preconditions` fails
 ```
 roles/
   base/          # preconditions, enroll, linux-apt, linux-basic, zfs, nullmailer, smartd, hdparm
-  base-services/ # wireguard, tailscale, docker, samba, rsyncd, mariadb, borg, borgmatic, goback
+  base-services/ # wireguard, tailscale, docker, samba, rsyncd, borg, borgmatic, goback
   security/      # lynis, malwarescan, crowdsec, firewall
   web-base/      # php-fpm, caddy, authelia, vhosts
-  monitoring/    # prometheus, alertmanager, node_exporter, grafana, monit
-  webservices/   # homepage, docmost, mediawiki, immich, mealie, etnafinance, radicale, fe26, phpmyadmin, aether, dashi
-  servarr/       # jellyfin, kavita, transmission, sonarr, radarr, prowlarr, lidarr, whisparr, romm, stash, xbvr
+  monitoring/    # node_exporter, monit
+  webservices/   # docmost, etnafinance, radicale, aether, dashi
+  servarr/       # jellyfin, romm
   desktop/       # linux-desktop, linux-kde, vbox-guest, gui-apps, vscodium
   tools/         # cli-apps, dev-node, dev-go, dev-java, dev-k8s, dev-ai, dev-generic
   games/         # minecraft
@@ -195,7 +197,7 @@ Key rules:
 - Every role has a boolean `run_role_<name>: true` in defaults — this is how per-host opt-out works
 - Tasks always use `block:` with `tags: [<rolename>]` and `when: run_role_<name>` — the tag is the role's directory name, kebab-case, with no `role_` prefix (`TAG=docker`, `TAG=gui-apps`); only the variable carries the `run_role_` prefix (snake_case). Every kebab-case tag is followed by its snake_case alias (`- gui-apps` then `- gui_apps`), so both spellings work. Group tags (`servarr`, `monitoring`, `tools-all`, `linux-desktop-all`) may be added next to it
 - Use `ansible.builtin.*` fully-qualified module names
-- Variables follow `<rolename>_<setting>` pattern (e.g. `wireguard_port`, `mariadb_root_pass`)
+- Variables follow `<rolename>_<setting>` pattern (e.g. `wireguard_port`, `docmost_db_pass`)
 - Sensitive defaults (passwords, keys) use empty string `""` — must be overridden in inventory
 - User-configurable dicts: define `<role>_defaults` in defaults/, merge with inventory dict via `combine(recursive=True)`
 - **Exception, the Kubernetes roles** (`roles/k8s/<layer>/<dir>`, not `k8s/k3s`): the tag is `k8s-<dir>` then
@@ -216,7 +218,7 @@ Layout: `defaults/main.yaml`, `tasks/main.yaml`, `templates/` (one manifest per 
 Key rules:
 Key rules:
 - **Every variable starts with `k8s_`**: the host roles read `run_role_<name>` / `<name>` from the same
-  `host_vars`, so an unprefixed `run_role_homepage` here would also switch on the bare-OS `webservices/homepage`
+  `host_vars`, so an unprefixed `run_role_jellyfin` here would also switch on the bare-OS `servarr/jellyfin`
 - **Role boundaries** (checked by `make lint`, `scripts/role_boundaries.py`): a role reads only the names it defines
   itself (defaults, facts, registered results, task vars), the shared settings of `vars/k8s.yaml`
   (`k8s_config`, `k8s_admin_access`, ...), and what the helpers of `foundation/_helpers` it imports define (the

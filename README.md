@@ -15,15 +15,10 @@ Minimal desktop functionality is also provided.
     * wireguard and tailscaile
     * authelia
     * samba (windows shared folders)
-    * mariadb
 * backup with borg and borgmatic
-* monitoring: prometheus/grafana stack
-* media: installation of jellifyn and kavita
-* servarr: start your servarr stack.
-* productivity:
-    * homepage as main dashboard.
-    * wikis: Docmost and mediawiki
-    * Immich photo manager
+* monitoring: node_exporter and monit
+* media: installation of jellyfin and romm
+* productivity: Docmost wiki
 * Kubernetes: a single-node k3s cluster, and apps deployed onto it (`roles/k8s`):
     * each app in its own namespace, with Pod Security enforced; `state: absent` removes an app (its data stays)
     * single sign-on with Authelia, and Zitadel as identity provider (OIDC, SAML)
@@ -36,7 +31,7 @@ Minimal desktop functionality is also provided.
 
 ### This is for you if:
 * you want to have control of your setup but are fine with a set of sensible defaults.
-* you want to host web-services and/or php-mariadb apps
+* you want to host web-services and/or php apps
 * you are conformable opening an ssh connection on your VPS/Server
 * you embrace (or accept) that you are running debian stable on your server/system
 

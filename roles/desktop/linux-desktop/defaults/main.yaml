@@ -59,7 +59,7 @@ linux_desktop_defaults:
     policy:
       # path to the policy file (ImageMagick 6 on Debian). The tweaks below are only
       # applied when this file exists — whether installed here or by another role
-      # (e.g. linux-kde, mediawiki).
+      # (e.g. linux-kde).
       path: /etc/ImageMagick-6/policy.xml
       # move the URL/HTTP/HTTPS policies to the 'coder' domain so their SSRF deny is
       # actually effective (the 'delegate' form Debian sometimes ships is a no-op).

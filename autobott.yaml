@@ -26,7 +26,6 @@
     - base-services/docker
     - base-services/samba
     - base-services/rsyncd
-    - base-services/mariadb
 
     # ===============  Backup   =============== #
     - base-services/borg
@@ -56,43 +55,23 @@
     - web-base/vhosts # configure caddy proxies, php, etc.
 
     # ===============  Monitoring  =============== #
-    - monitoring/prometheus
-    - monitoring/alertmanager
     - monitoring/node_exporter
-    - monitoring/grafana
     - monitoring/monit
 
     # ===============  Servarr  =============== #
-    - servarr/transmission
-    - servarr/prowlarr
-    - servarr/sonarr
-    - servarr/radarr
-    - servarr/lidarr
-    - servarr/whisparr
     - servarr/romm
 
     # ===============  Web  =============== #
     - webservices/radicale
-    - webservices/fe26
     - webservices/aether
 
     # docker compose based
-    - webservices/mealie # https://github.com/mealie-recipes/mealie/discussions/801
-    - webservices/homepage
     - webservices/dashi
-    - webservices/immich
     - webservices/docmost
     - webservices/etnafinance
 
-    # php based
-    - webservices/mediawiki
-    - webservices/phpmyadmin
-
     # servar related
     - servarr/jellyfin
-    - servarr/stash
-    - servarr/xbvr
-    - servarr/kavita
 
     # ===============  Other services  =============== #
     - games/minecraft

@@ -1,0 +1,19 @@
+{#
+  One claim per host directory: each binds the PersistentVolume root reserved for it, <namespace>-<name> (the volumes
+  helper, k8s_volumes)
+#}
+{% for name in ['config', 'assets', 'resources', 'library'] %}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ name }}
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: ""
+  volumeName: {{ k8s_romm_config.namespace }}-{{ name }}
+  resources:
+    requests:
+      storage: 1Gi
+{% endfor %}

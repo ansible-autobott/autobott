@@ -1,0 +1,270 @@
+---
+# ============================================================================================================
+# RomM Role
+# ============================================================================================================
+# RomM in its own namespace (k8s_romm.namespace), with its data in the shared MariaDB or the shared PostgreSQL
+# (k8s_romm.database), its config, assets, metadata and game library in host directories, and a Valkey (Redis) of its
+# own. Root makes the namespace and claims it for this role (the namespace helper, k8s_namespace), reserves the host
+# directories as PersistentVolumes (the volumes helper, k8s_volumes), makes RomM's login and database on the chosen
+# server with the Secret <namespace>-mariadb or <namespace>-postgres (the MariaDB helper, k8s_mariadb, or the
+# PostgreSQL helper, k8s_postgres; the other one deletes its objects of this namespace), applies the NetworkPolicies,
+# the Secret, the claims and the Services, then the routes (the route helper, k8s_route), then the Deployments (Valkey,
+# then RomM). state: absent deletes the namespace and the database's objects (the data stays). See About.md.
+
+- name: Main romm deployment
+  tags:
+    - k8s-romm
+    - k8s_romm
+    - k8s-apps
+    - k8s_apps
+  when: run_role_k8s_romm | bool
+  block:
+    # no_log: from -v on, the result would print the secrets
+    - name: Set merged romm configuration
+      ansible.builtin.set_fact:
+        k8s_romm_config: "{{ k8s_romm_defaults | combine(k8s_romm, recursive=true) }}"
+      no_log: true
+
+    - name: Fail if the state is not valid
+      ansible.builtin.assert:
+        that:
+          - k8s_romm_config.state in ['present', 'absent']
+        fail_msg: "k8s_romm.state must be present or absent (got '{{ k8s_romm_config.state }}')."
+        quiet: true
+
+    # Not checked on absent: removing RomM needs none of its settings
+    - name: Check the settings
+      when: k8s_romm_config.state == 'present'
+      block:
+        - name: Fail if the database is not valid
+          ansible.builtin.assert:
+            that:
+              - k8s_romm_config.database in ['mariadb', 'postgres']
+            fail_msg: >-
+              k8s_romm.database must be mariadb (the shared MariaDB) or postgres (the shared PostgreSQL), got
+              '{{ k8s_romm_config.database }}'.
+            quiet: true
+
+        # RomM refuses to start without one. The message never shows it.
+        - name: Fail if the auth secret key is not set
+          ansible.builtin.assert:
+            that:
+              - k8s_romm_config.secrets.auth_secret_key | default('', true) | string | length >= 32
+            fail_msg: >-
+              Set RomM's auth secret key in the inventory secrets, 32 characters or more (openssl rand -hex 32):
+              k8s_romm.secrets.auth_secret_key
+            quiet: true
+
+        # The route helper checks the rest of each route. The hosts default to none: a route without one would be the
+        # cluster's catch-all, which is the front page's.
+        - name: Fail if a route is not a mapping or has no host
+          ansible.builtin.assert:
+            that:
+              - k8s_romm_config.routes is sequence and k8s_romm_config.routes is not string
+              - k8s_romm_config.routes is not mapping
+              - k8s_romm_config.routes | reject('mapping') | list | length == 0
+              - k8s_romm_config.routes | rejectattr('hosts', 'defined') | list | length == 0
+              - k8s_romm_config.routes | map(attribute='hosts') | reject | list | length == 0
+            fail_msg: >-
+              k8s_romm.routes must be a list of routes, each with its hosts, e.g. routes: [{hosts:
+              [romm.example.com]}] ([]: no address), got {{ k8s_romm_config.routes | to_json }}.
+            quiet: true
+
+        - name: Fail if RomM has no URL
+          ansible.builtin.assert:
+            that:
+              - k8s_romm_config.base_url is match('^https?://[^/\s]+')
+                or (not k8s_romm_config.base_url and k8s_romm_config.routes | length > 0)
+            fail_msg: >-
+              k8s_romm.base_url must be an http:// or https:// URL, e.g. https://romm.example.com, or empty with a
+              route to take it from (got '{{ k8s_romm_config.base_url }}', routes
+              {{ k8s_romm_config.routes | to_json }}).
+            quiet: true
+
+    # ==========================================================================================================
+    # Deploy
+    # ==========================================================================================================
+    - name: Deploy romm
+      when: k8s_romm_config.state == 'present'
+      module_defaults:
+        group/kubernetes.core.k8s: "{{ k8s_admin_access }}"
+      block:
+        # The defaults of a route that the inventory may leave out: RomM has its own login, so no single sign-on.
+        # The URL: the one set, or the first host of the first route over HTTPS, with the cluster's HTTPS port. The
+        # database: its name is the namespace's, and its Secret the helper's <name>-mariadb or <name>-postgres.
+        - name: Set the routes, the URL and the database Secret
+          vars:
+            k8s_romm_port: >-
+              {{ '' if k8s_config.ingress.https_port | int == 443 else ':' ~ k8s_config.ingress.https_port }}
+          ansible.builtin.set_fact:
+            k8s_romm_routes: >-
+              {%- set ns = namespace(routes=[]) -%}
+              {%- for route in k8s_romm_config.routes -%}
+              {%-   set ns.routes = ns.routes + [{'name': 'romm', 'sso': false, 'tls': 'host',
+                                                  'title': 'RomM'} | combine(route)] -%}
+              {%- endfor -%}
+              {{ ns.routes }}
+            k8s_romm_base_url: >-
+              {{ k8s_romm_config.base_url
+                 or 'https://' ~ (k8s_romm_config.routes | first).hosts | first ~ k8s_romm_port }}
+            k8s_romm_database_secret: "{{ k8s_romm_config.namespace }}-{{ k8s_romm_config.database }}"
+
+        - name: The app's namespace
+          ansible.builtin.import_role:
+            name: k8s_namespace
+          vars:
+            k8s_namespace_name: "{{ k8s_romm_config.namespace }}"
+            k8s_namespace_owner: romm
+            k8s_namespace_pod_security: "{{ k8s_romm_config.pod_security }}"
+
+        # RomM's own directories are state: root keeps them as RomM's. The library is created only when it is missing:
+        # an existing one (e.g. on a media disk) keeps its owner.
+        - name: Reserve the host directories of the app as PersistentVolumes
+          ansible.builtin.import_role:
+            name: k8s_volumes
+          vars:
+            k8s_volumes_namespace: "{{ k8s_romm_config.namespace }}"
+            k8s_volumes_list:
+              - name: config
+                path: "{{ k8s_romm_config.data_dir }}/config"
+                owner: "{{ k8s_romm_config.uid }}"
+                group: "{{ k8s_romm_config.gid }}"
+                mode: "0750"
+              - name: assets
+                path: "{{ k8s_romm_config.data_dir }}/assets"
+                owner: "{{ k8s_romm_config.uid }}"
+                group: "{{ k8s_romm_config.gid }}"
+                mode: "0750"
+              - name: resources
+                path: "{{ k8s_romm_config.data_dir }}/resources"
+                owner: "{{ k8s_romm_config.uid }}"
+                group: "{{ k8s_romm_config.gid }}"
+                mode: "0750"
+              - name: library
+                path: "{{ k8s_romm_config.library_dir }}"
+                owner: "{{ k8s_romm_config.uid }}"
+                group: "{{ k8s_romm_config.gid }}"
+                mode: "0750"
+                create: true
+
+        # The login and the database on the chosen server, and the Secret RomM reads. The other helper runs with no
+        # database: after a switch it deletes its objects of this namespace (the data stays in that server).
+        - name: RomM's database on the shared MariaDB
+          ansible.builtin.import_role:
+            name: k8s_mariadb
+          vars:
+            k8s_mariadb_namespace: "{{ k8s_romm_config.namespace }}"
+            k8s_mariadb_names: "{{ [k8s_romm_config.namespace] if k8s_romm_config.database == 'mariadb' else [] }}"
+
+        - name: RomM's database on the shared PostgreSQL
+          ansible.builtin.import_role:
+            name: k8s_postgres
+          vars:
+            k8s_postgres_namespace: "{{ k8s_romm_config.namespace }}"
+            k8s_postgres_names: "{{ [k8s_romm_config.namespace] if k8s_romm_config.database == 'postgres' else [] }}"
+
+        # The helper above writes it. Without it RomM's pod would never start. no_log: the Secret holds the database
+        # password. Not in check mode: the helper's dry run doesn't write it.
+        - name: Find the Secret with RomM's database login
+          kubernetes.core.k8s_info:
+            api_version: v1
+            kind: Secret
+            namespace: "{{ k8s_romm_config.namespace }}"
+            name: "{{ k8s_romm_database_secret }}"
+          register: k8s_romm_database_secret_info
+          no_log: true
+
+        - name: Fail if RomM's database Secret is missing
+          when: not ansible_check_mode
+          ansible.builtin.assert:
+            that:
+              - k8s_romm_database_secret_info.resources | length > 0
+            fail_msg: >-
+              The Secret {{ k8s_romm_database_secret }} (RomM's database login) is missing in the namespace
+              {{ k8s_romm_config.namespace }}, though the {{ k8s_romm_config.database }} helper writes it just before:
+              look at that helper's tasks above and at the shared server (k8s.{{ k8s_romm_config.database }}).
+            quiet: true
+
+        # One template per resource kind, applied in the order of k8s_romm_manifests: the NetworkPolicies first, so
+        # no pod ever starts unisolated; the Secret, the claims and the Services before the routes and the Deployments
+        # that use them. The Secret is applied with no_log. The manifests don't set the namespace: the task does. Same
+        # apply as roles/k8s/services/samplecontent.
+        - name: Apply the romm manifests
+          kubernetes.core.k8s:
+            namespace: "{{ k8s_romm_config.namespace }}"
+            definition: "{{ item }}"
+            apply: true
+            server_side_apply:
+              field_manager: autobott-k8s
+              force_conflicts: true
+            wait: true
+          loop: >-
+            {{ query('ansible.builtin.template', *k8s_romm_manifests)
+               | map('ansible.builtin.from_yaml_all') | map('list') | flatten(levels=1) }}
+          loop_control:
+            label: "{{ item.kind }}/{{ item.metadata.name }}"
+          no_log: "{{ item.kind == 'Secret' }}"
+          vars:
+            k8s_romm_manifests:
+              - netpol.yaml.j2
+              - secret.yaml.j2
+              - pvc.yaml.j2
+              - service.yaml.j2
+
+        - name: RomM's routes
+          ansible.builtin.import_role:
+            name: k8s_route
+          vars:
+            k8s_route_namespace: "{{ k8s_romm_config.namespace }}"
+            k8s_route_owner: romm
+            k8s_route_list: "{{ k8s_romm_routes }}"
+
+        # Valkey, then RomM (it migrates its database as it starts): wait: true waits for each pod
+        - name: Apply the romm Deployments
+          kubernetes.core.k8s:
+            namespace: "{{ k8s_romm_config.namespace }}"
+            definition: "{{ item }}"
+            apply: true
+            server_side_apply:
+              field_manager: autobott-k8s
+              force_conflicts: true
+            wait: true
+            # the first image pull is large, and RomM migrates its database on its first start
+            wait_timeout: 600
+          loop: >-
+            {{ query('ansible.builtin.template', 'deployment.yaml.j2')
+               | map('ansible.builtin.from_yaml_all') | map('list') | flatten(levels=1) }}
+          loop_control:
+            label: "{{ item.kind }}/{{ item.metadata.name }}"
+
+    # ==========================================================================================================
+    # Remove
+    # ==========================================================================================================
+    # The namespace first, with everything in it (RomM, Valkey, the Secrets, the routes) and its PersistentVolumes: its
+    # owner check fails a namespace that another role owns before anything is deleted. Then the database's objects on
+    # both servers (the helpers with no database: the login and the database stay with their data), which they select
+    # by label only and accept a namespace that is gone. The host directories stay.
+    - name: Remove romm
+      when: k8s_romm_config.state == 'absent'
+      block:
+        - name: Delete the app's namespace
+          ansible.builtin.import_role:
+            name: k8s_namespace
+          vars:
+            k8s_namespace_name: "{{ k8s_romm_config.namespace }}"
+            k8s_namespace_owner: romm
+            k8s_namespace_state: absent
+
+        - name: Delete RomM's database objects on the shared MariaDB
+          ansible.builtin.import_role:
+            name: k8s_mariadb
+          vars:
+            k8s_mariadb_namespace: "{{ k8s_romm_config.namespace }}"
+            k8s_mariadb_names: []
+
+        - name: Delete RomM's database objects on the shared PostgreSQL
+          ansible.builtin.import_role:
+            name: k8s_postgres
+          vars:
+            k8s_postgres_namespace: "{{ k8s_romm_config.namespace }}"
+            k8s_postgres_names: []

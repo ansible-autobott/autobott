@@ -8,9 +8,8 @@ AutoBott automates the installation and configuration of a full self-hosted stac
 - Base system hardening, ZFS, VPN (WireGuard/Tailscale), backup (Borg/Borgmatic)
 - Web stack: Caddy, PHP-FPM, Authelia
 - Monitoring: node_exporter, Monit
-- Media: RomM
 - Productivity: Docmost, Aether, Dashi, Etnafinance
-- Kubernetes (k3s): the servarr stack, Transmission, Jellyfin, Immich, monitoring, shared MariaDB/PostgreSQL, ...
+- Kubernetes (k3s): the servarr stack, Transmission, Jellyfin, RomM, Immich, monitoring, shared MariaDB/PostgreSQL, ...
   (the native roles of these services were removed)
 - Desktop: KDE, developer tools, desktop apps
 
@@ -113,7 +112,7 @@ make run INV=../autobott-inventory/inventory.yaml HOST=athena.lan TAG=ifmrip
 
 `autobott.yaml` has 7 plays:
 1. **All hosts** — base, base-services, security foundation
-2. **linux_servers** — web-base, monitoring, servarr, webservices
+2. **linux_servers** — web-base, monitoring, webservices
 3. **k8s_clusters** — crowdsec, firewall, k3s
 4. **k8s_clusters (Kubernetes apps)** — the roles of `roles/k8s/core`, `foundation` and `services`, which deploy
    to the cluster through its API. A play of its own after the k3s one: it loads `vars/k8s.yaml` (`vars_files`),
@@ -137,7 +136,6 @@ roles/
   web-base/      # php-fpm, caddy, authelia, vhosts
   monitoring/    # node_exporter, monit
   webservices/   # docmost, etnafinance, aether, dashi
-  servarr/       # romm
   desktop/       # linux-desktop, linux-kde, vbox-guest, gui-apps, vscodium
   tools/         # cli-apps, dev-node, dev-go, dev-java, dev-k8s, dev-ai, dev-generic
   games/         # minecraft
@@ -145,7 +143,7 @@ roles/
     core/        #   certmanager, cnpg, mariadb_operator: cluster-wide operators
     foundation/  #   postgres, mariadb, authelia, zitadel: what the apps build on; _helpers/: k8s_namespace,
                  #   k8s_volumes, k8s_postgres, k8s_mariadb, k8s_route (imported by bare name, no switch, no tag)
-    services/    #   the apps: transmission, servarr, jellyfin, vhosts, aether, dashi, docmost, etnafinance,
+    services/    #   the apps: transmission, servarr, jellyfin, romm, vhosts, aether, dashi, docmost, etnafinance,
                  #   immich, minecraft, monitoring, samplecontent (the front page; the template for new apps)
   validation/    # test roles
 ```

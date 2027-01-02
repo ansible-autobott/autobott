@@ -17,14 +17,13 @@ Minimal desktop functionality is also provided.
     * samba (windows shared folders)
 * backup with borg and borgmatic
 * monitoring: node_exporter and monit
-* media: installation of romm
 * productivity: Docmost wiki
 * Kubernetes: a single-node k3s cluster, and apps deployed onto it (`roles/k8s`):
     * each app in its own namespace, with Pod Security enforced; `state: absent` removes an app (its data stays)
     * single sign-on with Authelia, and Zitadel as identity provider (OIDC, SAML)
     * TLS certificates from cert-manager: Let's Encrypt (DNS-01 with Cloudflare) or self-signed
     * a shared PostgreSQL (CloudNativePG) and a shared MariaDB (mariadb-operator), with a login and database per app
-    * apps: the servarr stack, transmission, jellyfin, immich, docmost, aether, minecraft, shared hosting, and
+    * apps: the servarr stack, transmission, jellyfin, romm, immich, docmost, aether, minecraft, shared hosting, and
       monitoring (Prometheus, Alertmanager, Grafana), with a front page that links them
     * dry runs with the diff of every changed resource (`--check --diff`)
 

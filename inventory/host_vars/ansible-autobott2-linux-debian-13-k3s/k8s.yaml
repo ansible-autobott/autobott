@@ -199,3 +199,17 @@ k8s_jellyfin:
   routes:
     - hosts:
         - jellyfin.k3s.localhost
+
+# RomM in its own namespace, see roles/k8s/services/romm. With its own login (made on the first visit):
+# https://romm.k3s.localhost:8446/. Accept the self-signed certificate once. Its data stays in the shared PostgreSQL
+# above (database: postgres): the VM runs no shared MariaDB, RomM's default (database: mariadb, which also needs
+# run_role_k8s_mariadb_operator and run_role_k8s_mariadb). Its library: /var/lib/autobott-k8s/romm/library/roms.
+run_role_k8s_romm: true
+k8s_romm:
+  database: postgres
+  # test VM only; on a real host it goes in the inventory secrets
+  secrets:
+    auth_secret_key: vagrant-only-romm-auth-secret-key-0123456789
+  routes:
+    - hosts:
+        - romm.k3s.localhost

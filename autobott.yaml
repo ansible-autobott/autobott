@@ -58,9 +58,6 @@
     - monitoring/node_exporter
     - monitoring/monit
 
-    # ===============  Servarr  =============== #
-    - servarr/romm
-
     # ===============  Web  =============== #
     - webservices/aether
 
@@ -145,6 +142,8 @@
         - k8s_servarr
         - k8s-jellyfin
         - k8s_jellyfin
+        - k8s-romm
+        - k8s_romm
         - k8s-vhosts
         - k8s_vhosts
         - k8s-aether
@@ -232,6 +231,8 @@
     - k8s/services/transmission
     - k8s/services/servarr
     - k8s/services/jellyfin
+    # ROM manager, on the shared MariaDB or PostgreSQL (k8s_romm.database)
+    - k8s/services/romm
 
     # ===============  Services: hosting  =============== #
     # shared hosting: one namespace per tenant, each with its site, host folder, databases and routes

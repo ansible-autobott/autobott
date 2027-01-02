@@ -293,9 +293,6 @@ noted below.
   automatically (a human must review the script).
 - **Docker side images (report-only)** — `docmost` (postgres, redis) pins `tag@sha256:<digest>` directly in `templates/docker-compose.yml`. A database image
   bump can need a data migration, so report the image and its current tag only.
-- **servarr/romm (report-only, known bug)** — `romm_defaults.version` is copied from docmost and
-  is unused: the compose template runs `rommapp/romm:latest` and `mariadb:latest`. Report
-  "romm not pinned" until the role is fixed; do not bump the unused value.
 - **games/minecraft (report-only)** — `minecraft_defaults.version` + `jar_url` (the URL embeds
   an object hash). Latest release + jar come from Mojang's manifest; a server bump is a
   deliberate world/mod-compat decision and the `overviewer` block's `texture_url` tracks the

@@ -1,0 +1,115 @@
+---
+# ============================================================================================================
+# RomM Role Defaults
+# ============================================================================================================
+# RomM (ROM manager with a web UI and in-browser emulation, https://romm.app) in its own namespace, with its own login.
+# Its data is in the shared MariaDB or the shared PostgreSQL (database below: the MariaDB helper, k8s_mariadb, or the
+# PostgreSQL helper, k8s_postgres, makes its login and database), its config, assets and metadata in host directories
+# and its game library in a host directory (the volumes helper, k8s_volumes), and its task queue and cache in a Valkey
+# (Redis) of its own, in the same namespace, without persistence. Its addresses are its routes below. See About.md.
+#
+# Every variable starts with k8s_: the host roles read run_role_<name> and <name> from the same inventory.
+
+# Role execution control
+run_role_k8s_romm: false
+
+# User configuration override (will be merged with k8s_romm_defaults)
+k8s_romm: {}
+
+# Default configuration structure
+k8s_romm_defaults:
+  # The namespace the app deploys into: the role makes it and claims it (the namespace helper, k8s_namespace). Also the
+  # name of its login and database on the shared MariaDB or PostgreSQL: romm.
+  namespace: romm
+
+  # present, or absent to delete the namespace with everything in it, its routes and its PersistentVolumes, and the
+  # objects of its database. The host directories stay, and so do the login and the database in MariaDB or PostgreSQL,
+  # with their data.
+  state: present
+
+  # Pod Security level enforced on the namespace: restricted, or baseline
+  pod_security: restricted
+
+  # Where RomM keeps its data: mariadb (the shared MariaDB, k8s.mariadb; RomM's own default) or postgres (the shared
+  # PostgreSQL, k8s.postgres). The platform roles of that server must have run once (run_role_k8s_mariadb_operator
+  # and run_role_k8s_mariadb, or run_role_k8s_cnpg and run_role_k8s_postgres). A switch moves no data: RomM starts
+  # on an empty database (the library and the host directories stay), and the role deletes the objects of the other
+  # server's database (the login and the database stay there, with their data). See About.md.
+  database: mariadb
+
+  # The app's addresses (the route helper, k8s_route): one Ingress per route. Each route takes the fields
+  #   name               default romm: the Ingress's name, and the Service its paths go to
+  #   hosts              required: the hosts it answers on, e.g. [romm.example.com]
+  #   paths              default [{path: /}], each {path, service, port}
+  #   sso                default false: RomM has its own login. true: behind the cluster's single sign-on too
+  #   sso_except_paths   path prefixes that skip the single sign-on (only with sso), default []
+  #   https_only         default false; true: only over HTTPS
+  #   tls                default host: a certificate from the cluster's issuer for the hosts; "off" (in quotes): the
+  #                      ingress controller's default certificate
+  #   link               default true: listed on the front page
+  #   title              its name there, default RomM
+  #   link_path          the path of its link there, default /
+  # sso, https_only and link are true or false without quotes. A list: the inventory writes the whole route, e.g.
+  # routes: [{hosts: [romm.example.com]}]. []: no address.
+  routes:
+    - name: romm
+      hosts: []
+
+  # The URL people open RomM on (ROMM_BASE_URL), e.g. https://romm.example.com. Empty: https://<the first host of the
+  # first route>, with the cluster's HTTPS port (k8s.ingress.https_port) unless it is 443.
+  base_url: ""
+
+  # docker.io/rommapp/romm image tag, pinned to its digest (https://github.com/rommapp/romm/releases). RomM migrates
+  # its database as it starts: going back to an older version is not supported.
+  version: 5.5.2@sha256:2a25d29b01e74189b6d64565a9a71ca4c5bd578a2acf45abdc13477599da7076
+
+  # docker.io/valkey/valkey image tag of the namespace's Redis (task queue and cache, no persistence)
+  valkey_version: 9.2.2-alpine3.25
+
+  # User and group RomM runs as: the image's romm user. Owner of the directories below.
+  uid: 1000
+  gid: 1000
+
+  # RomM's own data: root creates config (config.yml), assets (saves, states, screenshots, uploads) and resources
+  # (covers and screenshots from the metadata providers) in it, owned by uid:gid, mode 0750
+  data_dir: /var/lib/autobott-k8s/romm
+
+  # The game library, mounted at /romm/library: roms/<platform>/... (see
+  # https://github.com/rommapp/romm?tab=readme-ov-file#folder-structure). RomM writes to it (uploads, deletes). Root
+  # creates it, owned by uid:gid, only when it is missing: an existing folder (e.g. on a media disk) keeps its owner, and
+  # uid:gid must be able to read it (and write it, for uploads).
+  library_dir: /var/lib/autobott-k8s/romm/library
+
+  # Secrets: set them in the inventory secrets (secrets.sops.yaml)
+  secrets:
+    # Signs RomM's sessions and tokens (ROMM_AUTH_SECRET_KEY): 32 characters or more (openssl rand -hex 32).
+    # Required. A new one logs everybody out.
+    auth_secret_key: ""
+
+    # Metadata providers, each optional: "" leaves it off.
+    # https://docs.romm.app/latest/reference/environment-variables/
+    igdb_client_id: ""
+    igdb_client_secret: ""
+    mobygames_api_key: ""
+    steamgriddb_api_key: ""
+    screenscraper_user: ""
+    screenscraper_password: ""
+    retroachievements_api_key: ""
+
+  # More environment variables of RomM, as strings, e.g. {HASHEOUS_API_ENABLED: "true", LAUNCHBOX_API_ENABLED: "true"}
+  # (https://docs.romm.app/latest/reference/environment-variables/). Not for the ones the role sets.
+  env: {}
+
+  resources:
+    requests:
+      cpu: 100m
+      memory: 512Mi
+    limits:
+      memory: 2Gi
+
+  valkey_resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      memory: 256Mi

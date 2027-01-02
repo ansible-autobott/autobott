@@ -89,14 +89,6 @@ vhosts:
     enabled: true
     comment: "servarr services"
     servers:
-      # Romm =============================
-      - enabled: true
-        domains:
-          - "http://romm.localhost:8080"
-          - "https://romm.localhost:8443"
-        type: "proxy"
-        proxy_url: "http://127.0.0.1:3040"
-
       # Aether =============================
       # music server, protected by authelia (see the authelia block in webservices.yaml).
       # aether itself is configured with auth.method: proxy-header, so it trusts the
